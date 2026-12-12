@@ -1206,7 +1206,7 @@ const fmtTime = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStar
 function startSurvival() {
   startGame();
   SURV = true; survFx = []; survT = 0; survBombCD = 0; survDoom = null; survWave = { n: 1, on: true, t: SURV_WAVE_ON(1) }; survSpawnT = .6; survEliteT = 40; survRockT = 6; survBgX = survBgY = 0; survBossN = 0; survNextBoss = SURV_BOSS_FIRST; survBossWarn = 0;
-  player.x = player.tx = W / 2; player.y = player.ty = SURV_Y; player.ang = 0; player.joy = null;
+  player.x = player.tx = W / 2; player.y = player.ty = SURV_Y; player.ang = 0; player.angV = 0; player.joy = null;
   player.s.dmgMul *= SURV_DMG;
   setPhase('surv');
   // 星球：前方远处有一颗，飞进轨道圈读条占领，占领后可以建基地
@@ -1298,26 +1298,36 @@ function survMove(dt, dx, dy) {
   worldShift(-sx, -sy);
 }
 // 机体转向最近的敌人（没有敌人时朝移动方向）
+// 2026-12-12 机头不乱甩：选目标时，机头背后的敌人按更远算（正后方 ×AIM_BACK+1 倍距离），换目标优先挑前方附近的；
+// 转向有加速 / 减速（最高 TURN_MAX 弧度/秒，原来匀速 6、急停），并带上目标自身的转动角速度，跟住移动的目标不落后
+const AIM_BACK = 1.2, TURN_MAX = 3.2, TURN_ACC = 14, TURN_P = 10;
 function survAim(dt) {
   const P = player, cx = P.x, cy = P.y + HIT_OY;
-  const sp = spinFx(); if (sp && sp.fly) { P.ang = sp.ang; P.aimA = sp.ang; return; }   // 赤焰必杀绕圈飞行时，机头方向由必杀接管
-  let best = null, bd = 560 * 560;
-  for (const e of enemies) { if (e.hp <= 0 || e.phased || !enemyOnScr(e)) continue; const d = (e.x - cx) ** 2 + (e.y - cy) ** 2; if (d < bd) { bd = d; best = e; } }
+  const sp = spinFx(); if (sp && sp.fly) { P.ang = sp.ang; P.aimA = sp.ang; P.angV = 0; return; }   // 赤焰必杀绕圈飞行时，机头方向由必杀接管
+  const off = (x, y) => { const k = 1 + AIM_BACK * Math.abs(((Math.atan2(x - cx, -(y - cy)) - (P.ang || 0) + Math.PI * 3) % TAU) - Math.PI) / Math.PI; return k * k; };
+  let best = null, bd = Infinity;
+  const R2 = 560 * 560, consider = (t, d) => { if (d >= R2) return; const v = d * off(t.x, t.y); if (v < bd) { bd = v; best = t; } };
+  for (const e of enemies) { if (e.hp <= 0 || e.phased || !enemyOnScr(e)) continue; consider(e, (e.x - cx) ** 2 + (e.y - cy) ** 2); }
   // 首领和它的炮台也算瞄准目标
-  if (boss && !boss.entering && boss.dying <= 0) for (const t of [...boss.turrets.filter(t => t.hp > 0).map(t => ({ x: boss.x + t.dx, y: boss.y + t.dy })), { x: boss.x, y: boss.y + boss.def.oy }]) { const d = (t.x - cx) ** 2 + (t.y - cy) ** 2; if (d < bd) { bd = d; best = t; } }
+  if (boss && !boss.entering && boss.dying <= 0) for (const t of [...boss.turrets.filter(t => t.hp > 0).map(t => ({ x: boss.x + t.dx, y: boss.y + t.dy })), { x: boss.x, y: boss.y + boss.def.oy }]) consider(t, (t.x - cx) ** 2 + (t.y - cy) ** 2);
   // 星球据点也算瞄准目标（核心挖开后才算）
-  if (PLANET) for (const t of targets()) if (t.kind === 'p') { const core = t.ref.type === 'core', dd = (t.x - cx) ** 2 + (t.y - cy) ** 2; if (core && (dd > 480 * 480 || gensAlive(t.ref.p))) continue; /* 护盾还在的核心打不动，不抢瞄准 */ const d = dd * (core ? .25 : 1); if (d < bd) { bd = d; best = t; } }   // 核心（包括还埋着的）在 480 以内才瞄，并且优先
+  if (PLANET) for (const t of targets()) if (t.kind === 'p') { const core = t.ref.type === 'core', dd = (t.x - cx) ** 2 + (t.y - cy) ** 2; if (core && (dd > 480 * 480 || gensAlive(t.ref.p))) continue; /* 护盾还在的核心打不动，不抢瞄准 */ const v = dd * (core ? .25 : 1) * off(t.x, t.y); if (dd < R2 && v < bd) { bd = v; best = t; } }   // 核心（包括还埋着的）在 480 以内才瞄，并且优先
   // 锁定不乱跳：当前目标还活着、在 600 内，就一直打它，除非出现近得多（不到 0.6 倍距离）的敌人
   const cur = P.aimE && P.aimE.hp > 0 && enemies.includes(P.aimE) && enemyOnScr(P.aimE) ? P.aimE : null;
-  if (cur) { const cd = (cur.x - cx) ** 2 + (cur.y - cy) ** 2; if (cd < 600 * 600 && !(best && bd < cd * .36)) { best = cur; bd = cd; } }
-  P.aimE = best && enemies.includes(best) ? best : null;
-  const ram = ramOn();
+  if (cur) { const cd = (cur.x - cx) ** 2 + (cur.y - cy) ** 2, cv = cd * off(cur.x, cur.y); if (cd < 600 * 600 && !(best && bd < cv * .36)) { best = cur; bd = cv; } }
+  const same = !!best && best === P.aimE && best === P.aimLast;
+  P.aimE = best && enemies.includes(best) ? best : null; P.aimLast = best;
+  const ram = ramOn(), a0 = P.aimA;
   if (ram && (P.mvx || P.mvy)) P.aimA = Math.atan2(P.mvx, -P.mvy);   // 撞锤冲锋：机头朝冲的方向
   else if (best) P.aimA = Math.atan2(best.x - cx, -(best.y - cy));
   else if (P.mvx || P.mvy) P.aimA = Math.atan2(P.mvx, -P.mvy);
   if (P.aimA === undefined) P.aimA = 0;
   const diff = ((P.aimA - P.ang + Math.PI * 3) % TAU) - Math.PI;
-  const turn = ram ? 16 : 6; P.ang += clamp(diff, -turn * dt, turn * dt);   // 转向速度放慢（原来 11），不再一下甩过去；冲锋时跟手
+  if (ram) { P.ang += clamp(diff, -16 * dt, 16 * dt); P.angV = 0; return; }   // 冲锋时跟手
+  const ff = same && dt > 0 && a0 !== undefined ? clamp((((P.aimA - a0 + Math.PI * 3) % TAU) - Math.PI) / dt, -TURN_MAX, TURN_MAX) : 0;   // 目标自己在绕着转的角速度
+  const ad = Math.abs(diff), want = clamp(ff + Math.sign(diff) * Math.min(TURN_MAX, ad * TURN_P, Math.sqrt(2 * TURN_ACC * ad) * .9), -TURN_MAX, TURN_MAX);
+  P.angV = (P.angV || 0) + clamp(want - (P.angV || 0), -TURN_ACC * dt, TURN_ACC * dt);
+  P.ang += P.angV * dt;
 }
 let SF_ROT = null;
 function foeXY(f) {
@@ -5586,7 +5596,7 @@ function startDemo() {
   startGame(true);
   DEMO = true;
   SURV = true; survFx = []; survT = 100; survBombCD = 0; survDoom = null; survWave = { n: 4, on: true, t: 1e9 }; survSpawnT = .3; survEliteT = 1e9; survRockT = 4; survBgX = survBgY = 0; survBossN = 0; survNextBoss = 1e9; survBossWarn = 0;
-  const P = player; P.x = P.tx = W / 2; P.y = P.ty = SURV_Y; P.ang = 0; P.joy = null; P.inv = 0;
+  const P = player; P.x = P.tx = W / 2; P.y = P.ty = SURV_Y; P.ang = 0; P.angV = 0; P.joy = null; P.inv = 0;
   P.s.dmgMul *= SURV_DMG * 1.7; P.s.aspd = .7; P.lv = P.lastLv = 5;
   const bs = BRANCHES[P.weapon]; if (bs) { P.branch[P.weapon] = bs[Math.random() * bs.length | 0].id; P.evoAsked[P.weapon] = true; }
   P.s.wingmen = Math.max(P.s.wingmen, 2);   // 演示带两架僚机（原来是两种副武器）
