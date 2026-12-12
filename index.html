@@ -1208,7 +1208,7 @@ function startSurvival() {
   setPhase('surv');
   // 星球：前方远处有一颗，飞进轨道圈读条占领，占领后可以建基地
   // 每局只有一颗目标星球；占领后结算，之前的战机留下守护，已占领的星球给之后每局永久加成
-  winEnd = 0; PLANET = true; planets = []; planetN = save.planets.length; planetOwned = save.planets.length; planetNextT = 0; ore = 0; oreGot = 0; oreMul = 1; modN = {}; buildCtx = null; capRes = null;
+  winEnd = 0; evt = null; evtNext = EVT_FIRST; evtLast = ''; player.tmpWing = null; PLANET = true; planets = []; planetN = save.planets.length; planetOwned = save.planets.length; planetNextT = 0; ore = 0; oreGot = 0; oreMul = 1; modN = {}; buildCtx = null; capRes = null;
   const tg0 = smTarget(); survBossBase = tg0 ? tg0.sec : 0; runTier = tg0 && tg0.tier || 0; runHpK = tg0 ? 1 + .3 * (SECTORS[tg0.sec].diff + runTier) : 1;   // 每高一档难度相当于再深一个星区（敌人 +2 级）
   addPlanet(-Math.PI / 2);
   // 两颗彗星：一颗在出发点左侧（开局就能看到彗尾），一颗在行星右侧的轨道圈外
@@ -1261,6 +1261,7 @@ function worldShift(dx, dy) {
   for (const h of holes) mv(h);
   for (const m of mines) mv(m);
   for (const r of rifts) mv(r);
+  if (evt && evt.o) mv(evt.o);
   for (const p of planets) mv(p);
   if (boss) { mv(boss); boss.cx = (boss.cx || 0) + dx; boss.cy = (boss.cy || 0) + dy; }   // 首领在世界坐标里，不跟着镜头走
   for (const f of survFx) if (f.x !== undefined) mv(f);
@@ -1404,11 +1405,115 @@ function startDoom(captured) {
   floatText(W / 2, SURV_Y - 148, captured ? '星球已占领 · 撑得越久越好' : '撑得越久越好', 14, '#ffd0c0', 3);
   sfxWarning(); shake = Math.max(shake, 8);
 }
+// ================= 局内随机事件（2026-12-12，用户选的：宝藏运输舰、陨石雨、救援友军）=================
+// 打巨舰之前、反攻前的集结期间随机出现，同一时间最多一个；反攻的波次里、首领战、终结潮期间不出
+const EVT_FIRST = 35, EVT_GAP = [50, 70], EVT_KINDS = ['ship', 'rain', 'ally'];
+let evt = null, evtNext = EVT_FIRST, evtLast = '';
+function evtOk() { const t = planetTarget(); return !boss && !survDoom && !winEnd && !(t && t.def && !(t.def.prep > 0)); }
+function evtStart() {
+  const ks = EVT_KINDS.filter(k => k !== evtLast), k = ks[Math.random() * ks.length | 0]; evtLast = k;
+  const P = player, hx = P.x, hy = P.y + HIT_OY, a = rnd(0, TAU);
+  if (k === 'ship') {   // 运输舰：在玩家前方一段距离出现，往外逃；限时打爆掉一堆奖励
+    spawnEnemy('cruiser', hx + Math.cos(a) * 360, hy + Math.sin(a) * 360, { vx: 0, vy: 0 });
+    const e = enemies[enemies.length - 1], k2 = lvHpK(survBaseLv()) * 1.6; e.hp *= k2; e.maxHp *= k2; e.treasure = true; e.fireT = 1e9; e.fa = a;
+    evt = { k, t: 0, T: 22, e };
+    sideNote('发现敌方运输舰 · 追上打爆它', '255,210,90', 'burst');
+  } else if (k === 'rain') {   // 陨石雨：先预警 1.5 秒，然后 10 秒内大量陨石从一侧飞过；打碎有机会掉合金
+    evt = { k, t: 0, T: 11.5, a, sp: 0 };
+    sideNote('陨石雨来袭 · 打碎掉合金', '255,160,110', 'burst'); sfxWarning();
+  } else {   // 救援：一架被围的友军，飞过去待在旁边一会儿就救下，跟你飞 ALLY_T 秒
+    let x = hx + Math.cos(a) * 480, y = hy + Math.sin(a) * 480;
+    const sk = Object.keys(SKINS).filter(id => id !== curSkin), o = { x, y, ang: rnd(0, TAU), skin: sk[Math.random() * sk.length | 0], hold: 0 };
+    evt = { k, t: 0, T: 30, o };
+    for (let i = 0; i < 7; i++) {
+      const b = rnd(0, TAU), type = i % 3 ? 'drone' : 'fighter';
+      spawnEnemy(type, x + Math.cos(b) * rnd(70, 130), y + Math.sin(b) * rnd(70, 130), { vx: 0, vy: 0 });
+      const e = enemies[enemies.length - 1], lv = survBaseLv(); e.lvBase = lv; e.elv = lv + lvRoll(); const q = lvHpK(e.elv); e.hp *= q; e.maxHp *= q; e.fireT = rnd(1, 2);
+    }
+    sideNote('友军求救 · 飞过去救下它', '120,220,255', 'squad');
+  }
+}
+const ALLY_T = 45, ALLY_HOLD = 1.2;
+function evtEnd(ok) {
+  const E = evt; evt = null; evtNext = survT + rnd(EVT_GAP[0], EVT_GAP[1]);
+  if (E.k === 'ship' && !ok && E.e.hp > 0) { E.e.hp = 0; floatText(player.x, player.y - 90, '运输舰逃走了', 15, '#ffb080', 1.4); }
+  if (E.k === 'ally' && !ok) { explosion(E.o.x, E.o.y, 30); floatText(player.x, player.y - 90, '友军被击落', 15, '#ff8a7a', 1.4); }
+}
+function evtStep(dt) {
+  const P = player;
+  if (P.tmpWing && (P.tmpWing.t -= dt) <= 0) {   // 救下的友军飞走
+    if (P.s.wingmen > P.tmpWing.base) { P.s.wingmen--; const w = P.wing.pop(); if (w) addPart({ t: 'glow', x: w.x, y: w.y, vx: 0, vy: -300, life: .5, max: .5, size: 40, c: '120,220,255' }); sideNote('友军返航', '120,220,255', 'squad'); }
+    P.tmpWing = null;
+  }
+  if (!evt) { if (survT >= evtNext && evtOk()) evtStart(); return; }
+  const E = evt; E.t += dt;
+  if (E.k === 'ship') { if (E.e.hp <= 0) { evt = null; evtNext = survT + rnd(EVT_GAP[0], EVT_GAP[1]); return; } if (E.t > E.T) evtEnd(false); return; }
+  if (E.k === 'rain') {
+    if (E.t > 1.5 && E.t < E.T && (E.sp -= dt) <= 0) {
+      E.sp = .2;   // 每块陨石刚好从屏幕边外（R）飞进来
+      const hx = P.x, hy = P.y + HIT_OY, c = Math.cos(E.a), n = Math.sin(E.a), o = rnd(-280, 280), R = Math.min(W / 2 / Math.max(.01, Math.abs(c)), H / 2 / Math.max(.01, Math.abs(n))) + 40, x = hx + c * R - n * o, y = hy + n * R + c * o, sp = rnd(150, 230), d = E.a + Math.PI + rnd(-.15, .15);
+      spawnEnemy(Math.random() < .7 ? 'rock' : 'rocklet', x, y, { vx: Math.cos(d) * sp, vy: Math.sin(d) * sp, noG: true, spin: rnd(-2, 2) });
+      enemies[enemies.length - 1].met = true;
+    }
+    if (E.t > E.T + 2) evtEnd(true);
+    return;
+  }
+  if (E.k === 'ally') {
+    const o = E.o, d = Math.hypot(P.x - o.x, P.y + HIT_OY - o.y);
+    o.hold = d < 110 ? o.hold + dt : Math.max(0, o.hold - dt * .5);
+    if (o.hold >= ALLY_HOLD) {
+      const P2 = player;
+      if (P2.s.wingmen < 5) { P2.tmpWing = { base: P2.tmpWing ? P2.tmpWing.base : P2.s.wingmen, t: ALLY_T }; P2.s.wingmen++; floatText(P2.x, P2.y - 70, `友军加入 · ${ALLY_T} 秒`, 16, '#9fe8ff', 1.6); }
+      else { chestDrop(o.x, o.y, true); floatText(P2.x, P2.y - 70, '友军留下补给', 16, '#9fe8ff', 1.6); }
+      addPart({ t: 'ring', x: o.x, y: o.y, vx: 0, vy: 0, life: .5, max: .5, size: 140, c: '120,220,255' }); sfxPick();
+      evt = null; evtNext = survT + rnd(EVT_GAP[0], EVT_GAP[1]); return;
+    }
+    if (Math.random() < dt * 6) hitSpark(o.x + rnd(-20, 20), o.y + rnd(-20, 20), '255,170,90');   // 正在挨打
+    if (E.t > E.T) evtEnd(false);
+  }
+}
+// 运输舰：背着玩家逃，比你稍慢
+function treasureMove(e, edt) {
+  const P = player, dx = e.x - P.x, dy = e.y - (P.y + HIT_OY), d = Math.hypot(dx, dy) || 1;
+  e.fa += (Math.atan2(dy, dx) - e.fa) * Math.min(1, edt * .8) + Math.sin(e.t * .9) * edt * .6;
+  const sp = SURV_SPEED * survMoveK() * .78 * (d > 520 ? .6 : 1);
+  e.vx = Math.cos(e.fa) * sp; e.vy = Math.sin(e.fa) * sp; e.x += e.vx * edt; e.y += e.vy * edt; e.x0 = e.x; e.fx = e.vx; e.fy = e.vy; e.fireT = 1e9;
+}
+// 运输舰被打爆：一圈经验、一个宝箱、几块合金
+function treasureLoot(e) {
+  const v = 6 + Math.floor(survT / 20);
+  for (let i = 0; i < 14; i++) { const a = i / 14 * TAU; dropGem(e.x + Math.cos(a) * 40, e.y + Math.sin(a) * 40, v); }
+  chestDrop(e.x, e.y, true); for (let i = 0; i < 3; i++) dropMat(e.x + rnd(-30, 30), e.y + rnd(-30, 30), 0);
+  floatText(e.x, e.y - 40, '运输舰击毁', 18, '#ffd76a', 1.6); shake = Math.max(shake, 8);
+}
+function drawEvtWorld() {
+  const E = evt; if (!E) return;
+  if (E.k === 'ship' && E.e.hp > 0) { ctx.globalCompositeOperation = 'lighter'; drawGlow(E.e.x, E.e.y, 120, '255,200,80', .5 + .2 * Math.sin(time * 6)); ctx.globalCompositeOperation = 'source-over'; }
+  if (E.k === 'ally') {
+    const o = E.o; if (o.x < -80 || o.x > W + 80 || o.y < -80 || o.y > H + 80) return;
+    ctx.globalCompositeOperation = 'lighter'; drawGlow(o.x, o.y, 90, '120,220,255', .35 + .15 * Math.sin(time * 5)); ctx.globalCompositeOperation = 'source-over';
+    ctx.save(); ctx.translate(o.x, o.y); ctx.rotate(o.ang + Math.sin(time * 2) * .15); drawPlayerShip(0, 0, 0, 1.1, time, o.skin, true, 3, null); ctx.restore();   // 和玩家机体差不多大
+    ctx.strokeStyle = 'rgba(120,220,255,.35)'; ctx.lineWidth = 2; ctx.setLineDash([6, 6]); ctx.beginPath(); ctx.arc(o.x, o.y, 110, 0, TAU); ctx.stroke(); ctx.setLineDash([]);
+    if (o.hold > 0) { ctx.strokeStyle = '#9fe8ff'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(o.x, o.y, 110, -Math.PI / 2, -Math.PI / 2 + TAU * Math.min(1, o.hold / ALLY_HOLD)); ctx.stroke(); }
+  }
+  if (E.k === 'rain' && E.t < 1.5) {   // 预警：来向那一侧的屏幕边发红
+    const c = Math.cos(E.a), n = Math.sin(E.a), x = W / 2 + c * W * .5, y = H / 2 + n * H * .5, g = ctx.createRadialGradient(x, y, 0, x, y, 300), k = .35 + .25 * Math.sin(time * 14);
+    g.addColorStop(0, `rgba(255,90,60,${k})`); g.addColorStop(1, 'rgba(255,90,60,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  }
+}
+function drawEvtHud() {
+  const E = evt; if (!E) return;
+  const left = Math.max(0, Math.ceil(E.T - E.t)), lab = E.k === 'ship' ? `运输舰 · ${left} 秒` : E.k === 'rain' ? (E.t < 1.5 ? '陨石雨 · 来袭' : `陨石雨 · ${left} 秒`) : `救援友军 · ${left} 秒`, col = E.k === 'ship' ? '#ffd76a' : E.k === 'rain' ? '#ffb090' : '#9fe8ff';
+  ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = `bold 13px ${FONT}`; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.fillStyle = col; ctx.strokeText(lab, W / 2, 132); ctx.fillText(lab, W / 2, 132); ctx.restore();
+  if (E.k === 'ship' && E.e.hp > 0) edgeArrow(E.e.x, E.e.y, '255,210,90');
+  if (E.k === 'ally') edgeArrow(E.o.x, E.o.y, '120,220,255');
+}
 function survUpdate(dt) {
   if (winEnd > 0) { if ((winEnd -= dt) <= 0) { winEnd = 0; finishRun(); } return; }   // 守住了：等几秒进结算
   survT += dt;
   if (survDoom) survDoom.t += dt;
   survWaveStep(dt);
+  if (!DEMO) evtStep(dt);
   const live = SURV_TIERS.filter(t => survT >= t[0]), melee = live.flatMap(t => t[1]), ranged = live.flatMap(t => t[2]);
   const tier = ranged.length && Math.random() < (survDoom ? .5 : SURV_RANGED_SHARE) ? ranged : melee;   // 终结潮：远程占一半
   // 密度：开局每秒约 3 只，之后越刷越快、每群越大（场上最多 140 只）；波次间隙不刷，刷怪期间密一点补回来
@@ -3074,6 +3179,7 @@ function survEnemyMove(e, edt) {
   const P = player, dx = P.x - e.x, dy = P.y + HIT_OY - e.y, d = Math.hypot(dx, dy) || 1, tx = dx / d, ty = dy / d;
   if (e.shT > 0) e.shT -= edt;
   const fly = () => { e.x += e.vx * edt; e.y += e.vy * edt; e.x0 = e.x; };
+  if (e.treasure) { treasureMove(e, edt); return; }   // 随机事件的运输舰：只逃不打
   if (e.raid && raidMove(e, edt)) return;   // 袭击建筑的敌人：飞向目标建筑
   if (e.siege && siegeMove(e, edt)) return;   // 守护阶段的远程敌机：炮击指挥中心
   if (ENEMY_ART[e.type] && ENEMY_ART[e.type].spin || e.lock) { fly(); e.fx = e.vx; e.fy = e.vy; return; }
@@ -3537,14 +3643,27 @@ function openChoice() {
 }
 function pickChoice(i) {
   const u = choices[i]; if (!u) return;
+  const two = pickTwice(u);   // 普通三选一：一次升两级（升不了第二级的卡改送一张随机小卡）
   if (u.bd) placeBuild(planetTarget(), u.bd); else grantUp(u.id); sfxPick();
-  floatText(player.x, player.y - 60, u.name, 18, RAR[u.rar].c, 1.4);
+  floatText(player.x, player.y - 60, u.name + (two === true ? '  +2' : ''), 18, RAR[u.rar].c, 1.4);
+  if (two && two !== true) floatText(player.x, player.y - 84, '附赠 ' + two.name, 14, RAR[two.rar].c, 1.4);
   if (SURV && u.id === 'aspd') floatText(player.x, player.y - 38, `攻速 ${Math.round(survRateK() * player.s.rateMul * 100)}%`, 13, '#9fe8ff', 1.2);
   if (SURV && u.id === 'mspd') floatText(player.x, player.y - 38, `移速 ${Math.round(survMoveK() * 100)}%`, 13, '#9fe8ff', 1.2);
   if (SURV && u.id === 'pull') { floatText(player.x, player.y - 38, pullAll() ? '全图吸取' : `吸附范围 ${Math.round(SURV_PULL0 * survPullK())}`, pullAll() ? 16 : 13, '#9fe8ff', 1.2); addPart({ t: 'ring', x: player.x, y: player.y, vx: 0, vy: 0, life: .6, max: .6, size: SURV_PULL0 * survPullK() * 2, c: '110,240,255' }); }
   choiceQueue.shift();
   if (choiceQueue.length) openChoice();
   if (!choiceQueue.length) { state = 'play'; last = performance.now(); player.inv = Math.max(player.inv, .8); }
+}
+// 这次选卡算不算「升两级」：生存模式普通三选一（不含进化、建造）
+const pickDouble = () => SURV && typeof choiceQueue[0] === 'number' && LV_PER_PICK > 1;
+// 选卡前调用：先给第二级（grantUp 第一次由 pickChoice 照常给），返回 true；第二级给不了时送一张能升的随机普通卡，返回那张卡
+function pickTwice(u) {
+  if (!pickDouble() || u.bd) return null;
+  const P = player, room = u.id === 'power' ? 5 - P.lv : u.id === 'wing' ? 5 - P.s.wingmen : u.max - (P.ups[u.id] || 0);
+  if (u.id !== 'heal' && u.id !== 'cash' && !u.noStack && room >= 2) { grantUp(u.id); return true; }
+  const pool = UPGRADES.filter(o => o.rar === 0 && o.id !== u.id && o.id !== 'heal' && o.id !== 'cash' && !o.id.startsWith('main_') && (P.ups[o.id] || 0) < o.max && (!o.cond || o.cond(P)) && (SURV || !o.surv) && (P.ups[o.id] > 0 || upKinds(P) < UP_KINDS));
+  const b = pool[Math.random() * pool.length | 0]; if (b) { grantUp(b.id); return b; }
+  return null;
 }
 function reroll() {
   if (player.rerolls <= 0 || choiceQueue[0] === 'evo') return;
@@ -3558,10 +3677,12 @@ function gainXP(n) {
     // 生存模式的升级所需经验涨得慢一些（每级约 +22%），保证中后期也有卡可选
     // 生存模式：14 级前每级约 +22%，之后改为每级固定 +22（二十多级不再越升越慢）
     P.xp -= P.xpNext; P.plevel++; P.xpNext = SURV ? (P.plevel < 15 ? Math.round(P.xpNext * 1.22 + 3) : P.xpNext + 22) : Math.round(P.xpNext * 1.3 + 4);
-    // 生存模式：机师升级时三选一强化
-    if (SURV) choiceQueue.push(0);
+    // 生存模式：机师升级时三选一强化。2026-12-12（用户：选卡太频繁，打断节奏）：每升两级弹一次，选中的卡一次升两级，总强度不变
+    if (SURV && (P.lvPend = (P.lvPend ?? LV_PER_PICK - 1) + 1) >= LV_PER_PICK) {   // 第一次升级就弹（2、4、6… 级），开局不比原来慢
+      P.lvPend = 0; choiceQueue.push(0); }
   }
 }
+const LV_PER_PICK = 2;
 function setPhase(p) { phase = p; phaseT = 0; spawnT = 1; if (p === 'intro') { setTheme(stageDef().theme); rockT = 2; } }
 function cycleSkin(d) { const o = ownedFighters(); if (!o.includes(curSkin)) o.unshift(curSkin); setSkin(o[(o.indexOf(curSkin) + d + o.length) % o.length]); sfxTap(); syncGMSkin(); }
 function togglePause() {
@@ -4825,7 +4946,7 @@ function updateEnemies(dt) {
     }
     if (!player.dead && !e.phased && (e.x - player.x) ** 2 + (e.y - player.y - HIT_OY) ** 2 < (e.r + HIT_R) ** 2) { hurtPlayer(); damageEnemy(e, 20); }
   }
-  enemies = enemies.filter(e => e.hp > 0 && (SURV ? e.raid || e.siege || (e.x - player.x) ** 2 + (e.y - player.y) ** 2 < 1000 * 1000 : e.y < H + 60 && e.x > -300 && e.x < W + 300));
+  enemies = enemies.filter(e => e.hp > 0 && (SURV ? e.raid || e.siege || e.treasure || (e.x - player.x) ** 2 + (e.y - player.y) ** 2 < 1000 * 1000 : e.y < H + 60 && e.x > -300 && e.x < W + 300));
 }
 // 前五级伤害加成：Lv1 +50%，每升一级少 10%，Lv6 起没有
 // 整体难度：所有敌人、首领、星球据点的有效血量 ×DIFF_K（2026-11-21 应要求 +10%）
@@ -5414,6 +5535,8 @@ function killEnemy(e) {
   const d = ETYPES[e.type], P = player, S = P.s;
   // 黄金收割：每击毁 20 个敌人主武器伤害 +2%
   if (SKINS[curSkin].sig.id === 'harvest' && sigOn() && (P.hvN || 0) < 20 && (P.hvK = (P.hvK || 0) + 1) >= 20) { P.hvK = 0; P.hvN = (P.hvN || 0) + 1; floatText(P.x, P.y - 58, `主武器 +${Math.round(P.hvN * 2 * (P.sigK || 1))}%`, 13, '#ffd76a', .8); }
+  if (e.treasure) treasureLoot(e);
+  if (e.met && SURV && Math.random() < .3) dropMat(e.x, e.y, 0);   // 陨石雨的陨石：打碎有机会掉合金
   if (e.type === 'burster') bursterBlast(e);
   // 分裂囊虫：死亡时裂出 3 只快速小虫
   if (e.type === 'splitter' && SURV) for (let i = 0; i < 3; i++) {
@@ -9273,6 +9396,7 @@ function drawWorld(demo) {
   drawMines();
   if (SURV) drawSurvUnder();
   drawRifts();
+  if (SURV && !demo) drawEvtWorld();   // 随机事件：运输舰的金光、被围的友军、陨石雨预警（画在敌机下面）
   for (const e of enemies) if (e.y > -60 && (!SURV || (e.y < H + 80 && e.x > -80 && e.x < W + 80))) { drawEnemy(e); if (e.burn > 0) drawBurn(e); }
   if (SURV) drawSurvFx();
   drawStuns();
@@ -9505,7 +9629,7 @@ function render() {
   if (PLANET && state !== 'over') drawPlanetEnv();
   drawHUD();
   if (PLANET && state !== 'over') drawPlanetHud();
-  if (SURV && state !== 'over') { drawSideNotes(); drawDefAlert(); drawJoystick(); }
+  if (SURV && state !== 'over') { drawEvtHud(); drawSideNotes(); drawDefAlert(); drawJoystick(); }
   if (SURV && state !== 'over') drawOwnedCards();
   drawUltCut();
 
@@ -9711,11 +9835,12 @@ function drawChoice() {
     ctx.font = `13px ${FONT}`; ctx.fillStyle = '#b9d6ea';
     wrapText(u.desc, x + 92, y + 54, w - 108, 18);
     // 卡牌等级：格子表示已升 / 上限，这次要升的那格闪烁；右下角显示升级前后的数值
-    const L = cardLv(u);
+    const L = cardLv(u), dbl = pickDouble() && !u.bd && L && L.cur + 2 <= L.max && u.id !== 'heal';
     if (L) {
       const pw = Math.min(16, (w - 250) / L.max - 3);
+      if (dbl) L.txt = `Lv ${L.cur} → ${L.cur + 2}`;
       for (let k = 0; k < L.max; k++) {
-        ctx.fillStyle = k < L.cur ? rc : k === L.cur ? `rgba(255,255,255,${.45 + .45 * pulse})` : 'rgba(255,255,255,.14)';
+        ctx.fillStyle = k < L.cur ? rc : k === L.cur || (dbl && k === L.cur + 1) ? `rgba(255,255,255,${.45 + .45 * pulse})` : 'rgba(255,255,255,.14)';
         ctx.fillRect(x + 92 + k * (pw + 3), y + h - 19, pw, 7);
       }
       ctx.font = `bold 12px ${FONT}`; ctx.fillStyle = '#7fe8ff'; ctx.textAlign = 'right';
