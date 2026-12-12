@@ -1244,7 +1244,7 @@ function tipOpen() { state = 'tip'; tipT0 = performance.now(); }
 function tipClose() { if (performance.now() - tipT0 < 500) return; save.tut = 1; persist(); state = 'play'; last = performance.now(); sfxTap(); }
 function drawTip() {
   ctx.fillStyle = 'rgba(0,8,20,.72)'; ctx.fillRect(0, 0, W, H);
-  const rows = [['移动', touchUI ? '按住屏幕拖动' : 'W A S D 或方向键'], ['开火', '自动瞄准最近的敌人'], ['必杀', touchUI ? '能量满后点右下角' : '能量满后按空格'], ['升级', '捡晶体，三选一'], ['目标', '击毁巨舰夺下星球，再守住它']];
+  const rows = [['移动', touchUI ? '按住屏幕拖动' : 'W A S D 或方向键'], ['开火', '自动瞄准最近的敌人'], ['冲刺', touchUI ? '点一下右下角按钮' : '点一下空格'], ['必杀', touchUI ? '能量满后按住右下角' : '能量满后按住空格'], ['升级', '捡晶体，三选一'], ['目标', '击毁巨舰夺下星球，再守住它']];
   const pw = Math.min(W - 36, 350), ph = 112 + rows.length * 42, x = W / 2 - pw / 2, y = H / 2 - ph / 2 - 16;
   panel(x, y, pw, ph, .96);
   ctx.textBaseline = 'middle'; ctx.textAlign = 'center'; ctx.font = `900 22px ${FONT}`; ctx.fillStyle = '#e8fbff'; ctx.fillText('操作说明', W / 2, y + 34);
@@ -1300,14 +1300,58 @@ function worldShift(dx, dy) {
 // 主界面演示不用（那边镜头本来就钉在机体上）。刷怪圈按屏幕中心算（survSpawn），不跟着偏移走
 const CAM_K = 4, CAM_MAX = 64;   // 镜头每秒追上偏移的几倍；机体最多偏出中心多少像素（超出的部分镜头立刻跟上）
 // 玩家移动：只用键盘（方向键 / WASD，Shift 慢速）；触屏设备仍可用虚拟摇杆，鼠标不控制移动
+// ================= 冲刺（2026-12-13，用户方案二）=================
+// 必杀按钮 / 空格：点一下（0.25 秒内松开）冲刺，按住 0.5 秒放必杀（必杀能量没满时按住无效，松开也不冲刺）。
+// 冲刺和必杀能量分开：冲刺存 DASH_N 格，每格 DASH_CD 秒回满；冲 DASH_D 距离，期间 DASH_INV 秒无敌
+const DASH_D = 90, DASH_T = .12, DASH_INV = .3, DASH_N = 2, DASH_CD = 3, DASH_TAP = .25, ULT_HOLD = .5;
+let ultHold = null;   // { id, t0, fired }
+const nowS = () => performance.now() / 1000;
+function ultPress(id) { if (state !== 'play' || !SURV) return; ultHold = { id, t0: nowS(), fired: false }; }
+function ultRelease(id) {
+  const h = ultHold; if (!h || h.id !== id) return; ultHold = null;
+  if (!h.fired && nowS() - h.t0 < DASH_TAP) doDash();
+}
+function ultHoldStep() {   // 每帧检查：按够 0.5 秒且能量满 → 放必杀
+  const h = ultHold; if (!h || h.fired || state !== 'play') return;
+  if (nowS() - h.t0 >= ULT_HOLD && odGauge >= 100) { h.fired = true; castUlt(); }
+}
+function doDash() {
+  const P = player; if (!P || P.dead || state !== 'play' || !SURV || P.dash) return;
+  const fl = spinFx(); if ((fl && fl.fly) || ramOn()) return;
+  if ((P.dashN ?? DASH_N) < 1) { tone(160, .08, 'square', .03); return; }
+  let dx = P.mvx || 0, dy = P.mvy || 0;
+  if (!dx && !dy) { dx = P.lastMvx || 0; dy = P.lastMvy || 0; }
+  if (!dx && !dy) { const a = P.ang || 0; dx = Math.sin(a); dy = -Math.cos(a); }
+  const l = Math.hypot(dx, dy) || 1;
+  P.dashN = (P.dashN ?? DASH_N) - 1; if (!(P.dashCd > 0)) P.dashCd = DASH_CD;
+  P.dash = { t: 0, ux: dx / l, uy: dy / l, x0: P.x, y0: P.y + HIT_OY, n: 0 }; P.dashInv = DASH_INV;
+  noise(.18, .1, 2600); tone(520, .1, 'triangle', .04, 1.6);
+}
+// 冲刺位移（在 survMove 里调用）：DASH_T 秒内把世界反向推 DASH_D，沿途留残影；苍雷的「雷霆疾走」在路上落雷
+function dashStep(dt) {
+  const P = player, d = P.dash; if (!d) return;
+  const step = Math.min(dt, DASH_T - d.t) / DASH_T * DASH_D; d.t += dt;
+  worldShift(-d.ux * step, -d.uy * step); d.x0 -= d.ux * step; d.y0 -= d.uy * step;   // 起点跟着世界一起动
+  if (Math.random() < .9) addPart({ t: 'glow', x: P.x + rnd(-6, 6), y: P.y + HIT_OY + rnd(-6, 6), vx: -d.ux * 60, vy: -d.uy * 60, life: .3, max: .3, size: 22, c: LOOK.emis });
+  if (d.t >= DASH_T) {
+    P.dash = null;
+    if (SKINS[curSkin].sig.id === 'blink' && sigOn()) { const h = hitPt(), K = P.sigK || 1; for (let i = 0; i < 3; i++) { const q = i / 2; skyBolt({ x: d.x0 + (h.x - d.x0) * q, y: d.y0 + (h.y - d.y0) * q }, 16 * P.s.dmgMul * K, '150,215,255'); } }
+  }
+}
+function dashRecharge(dt) {
+  ultHoldStep(); const P = player; if (P.dashInv > 0) P.dashInv -= dt;
+  if ((P.dashN ?? DASH_N) >= DASH_N) { P.dashCd = 0; return; }
+  if ((P.dashCd -= dt) <= 0) { P.dashN = (P.dashN ?? DASH_N) + 1; P.dashCd = P.dashN < DASH_N ? DASH_CD : 0; }
+}
 function survMove(dt, dx, dy) {
   const P = player; let vx = 0, vy = 0;
   const fl = spinFx(); if (fl && fl.fly) { P.mvx = P.mvy = 0; return; }   // 赤焰必杀绕圈飞行时：画面固定，移动输入暂时无效
   const base = SURV_SPEED * survMoveK() * planetSlowK() * tugK * (ramOn() ? RAM_SPD : 1);   // tugK：被牵引艇锁住时变慢   // 撞锤冲锋期间加速
   if (dx || dy) { const l = Math.hypot(dx, dy), sp = keys.ShiftLeft || keys.ShiftRight ? base * .55 : base; vx = dx / l * sp; vy = dy / l * sp; }
   else if (P.joy) { vx = P.joy.x * base; vy = P.joy.y * base; }
-  P.mvx = vx; P.mvy = vy;
+  P.mvx = vx; P.mvy = vy; if (vx || vy) { P.lastMvx = vx; P.lastMvy = vy; }
   if (DEMO) { worldShift(-vx * dt, -vy * dt); return; }
+  dashRecharge(dt); dashStep(dt);
   let ox = P.x - W / 2 + vx * dt, oy = P.y - SURV_Y + vy * dt;   // 机体先按输入走
   const a = 1 - Math.exp(-CAM_K * dt); let sx = ox * a, sy = oy * a;   // 镜头追上一部分偏移
   ox -= sx; oy -= sy;
@@ -1398,7 +1442,7 @@ function survFrame(fn) {
 // 生存模式的一局（2026-11-22 改短）：每波刷 17–26 秒（越往后越长），然后停 6 秒喘口气；波数不设上限。
 // 打爆敌方巨舰的反应堆后守住指挥中心 DEF_AFTER 波 → 占领成功（存档、发奖励）→ 终结潮：敌人成倍涌来、越来越强，直到把你淹没，这一局结束。
 // 一直没打掉核心的局，撑过第 SURV_WAVES 波也会来终结潮（免得一局无限拖下去）
-const SURV_WAVES = 20, SURV_WAVE_ON = n => Math.min(26, 16 + n), SURV_WAVE_OFF = 6, DEF_AFTER = 5;   // 2026-11-26：守 8 波 → 5 波（来打基地的敌机总数不变，见 defStep）
+const SURV_WAVES = 20, SURV_WAVE_ON = n => Math.min(26, 16 + n), SURV_WAVE_OFF = 6, DEF_AFTER = 3;   // 2026-12-13：5 波 → 3 波（用户：通关太繁琐、守不住）   // 2026-11-26：守 8 波 → 5 波（来打基地的敌机总数不变，见 defStep）
 // 等级保底：每撑过一波，机师等级至少补到"下一波的波数"（第 9 波开始时至少 9 级）。
 // 只补掉队的：晶体捡得少、或者忙着打据点没空刷怪时不会越打越弱；等级本来就够的局不受影响
 function survLevelFloor(lv) {
@@ -2960,6 +3004,21 @@ function drawBuildBtn() {
   ctx.font = `bold 14px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#ffe6b0'; ctx.fillText(label, x, y + 1);
   ctx.restore();
 }
+// 通关四步（2026-12-13）：底部任务条上方一排小格，做完的打勾，当前这步亮起来
+const OBJ_STEPS = ['前往星球', '拆护盾', '打反应堆', '守住'];
+function objStep(t) { if (!t) return -1; if (t.owned) return 4; if (t.def) return 3; if (!t.inOrbit && t.orbitT0 < 0) return 0; return t.foes.some(f => f.type === 'gen' && f.hp > 0) ? 1 : 2; }
+function drawObjSteps(t, y) {
+  const cur = objStep(t), n = OBJ_STEPS.length, cw = 78, gap = 4, x0 = W / 2 - (n * cw + (n - 1) * gap) / 2;
+  ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = `bold 10px ${FONT}`;
+  for (let i = 0; i < n; i++) {
+    const x = x0 + i * (cw + gap), done = i < cur, on = i === cur;
+    ctx.fillStyle = on ? 'rgba(255,190,90,.88)' : done ? 'rgba(60,150,110,.75)' : 'rgba(6,20,36,.7)'; roundRect(x, y - 8, cw, 16, 8); ctx.fill();
+    if (on) { ctx.strokeStyle = `rgba(255,235,180,${.5 + .5 * Math.sin(time * 5)})`; ctx.lineWidth = 1.2; ctx.stroke(); }
+    let tx = `${i + 1} ${OBJ_STEPS[i]}`; if (i === 3 && t.def) tx += ` ${Math.min(DEF_AFTER, Math.max(0, survWave.n - (t.def.winWave - DEF_AFTER)))}/${DEF_AFTER}`;
+    ctx.fillStyle = on ? '#1a0e00' : done ? '#dfffee' : 'rgba(190,215,235,.75)'; ctx.fillText((done ? '✓ ' : '') + tx, x + cw / 2, y + .5);
+  }
+  ctx.restore();
+}
 function drawPlanetHud() {
   drawBuildBtn();
   const P = player, t = planetTarget(), bw = 180, bx = W / 2 - bw / 2, by = H - 122;
@@ -2970,7 +3029,7 @@ function drawPlanetHud() {
     if (t.def) {
       // 反攻阶段：底部条显示星球完好度，箭头指向敌军这一波主攻的那块地
       const D = t.def, hub = t.zones[D.front], k = Math.max(0, 1 - t.dmg / t.dmgMax);
-      label = D.prep > 0 ? `敌军集结中 · ${Math.ceil(D.prep)} 秒后反攻` : D.aa != null ? '敌军总攻 · 最后一波' : survWave.on ? `守住星球 · 第 ${survWave.n}/${D.winWave} 波` : `守住星球 · 下一波 ${Math.ceil(survWave.t)} 秒`;
+      label = D.prep > 0 ? `敌军集结中 · ${Math.ceil(D.prep)} 秒后反攻` : D.aa != null ? '敌军总攻 · 最后一波' : survWave.on ? `守住星球 · 第 ${Math.max(1, survWave.n - D.winWave + DEF_AFTER)}/${DEF_AFTER} 波` : `守住星球 · 下一波 ${Math.ceil(survWave.t)} 秒`;
       ctx.fillStyle = 'rgba(6,20,36,.8)'; roundRect(bx, by, bw, 8, 4); ctx.fill();
       ctx.fillStyle = k > .5 ? '#7fdcff' : k > .25 ? '#ffd27a' : '#ff6a5a'; roundRect(bx, by, Math.max(4, bw * k), 8, 4); ctx.fill();
       if (!(D.prep > 0)) edgeArrow(t.x + hub.dx, t.y + hub.dy, '255,120,90');
@@ -2990,6 +3049,7 @@ function drawPlanetHud() {
     }
   }
   ctx.fillStyle = '#ffe6b0'; ctx.strokeText(label, W / 2, by - 5); ctx.fillText(label, W / 2, by - 5);
+  if (t) drawObjSteps(t, by - 42);   // 在星球环境说明（by - 20）上面
   // 矿石数量 + 已占领星球带来的永久加成图标
   ctx.font = `bold 11px ${FONT}`; const oreShow = !!(t && t.def), os = !oreShow ? '' : survDoom ? String(Math.floor(ore)) : `${Math.floor(ore)}/${ORE_STEP}`, ow = oreShow ? ctx.measureText(os).width + 26 : 0;
   let x = W / 2 - ow / 2;
@@ -3601,7 +3661,7 @@ function rollChoices(minRar) {
     && (SURV || !u.surv));
   if (upKinds(P) >= UP_KINDS) for (let i = pool.length - 1; i >= 0; i--) { const u = pool[i]; if (!u.noStack && u.id !== 'heal' && u.id !== 'wing' && !(P.ups[u.id] > 0)) pool.splice(i, 1); }
   // 生存模式里攻速 / 移速 / 吸附卡更容易出现（"高速装填"和"引力磁场"由它们取代）
-  const half = u => synOf(u.id).some(y => !P.syn[y.id] && synCan(P, y) && upHave(P, y.a === u.id ? y.b : y.a) > 0);   // 组合技已经有一半：另一半更容易出现
+  const half = u => synOf(u.id).some(y => !P.syn[y.id] && synCan(P, y) && synGot(P, y) > 0 && upHave(P, u.id) < synNeed(u.id));   // 流派已经凑了一部分：还没凑到的那几张更容易出现
   // 「僚机支援」顶替原来 8 张副武器卡的位置，出现得更勤（WING_CARD_W 倍）
   const wt = u => RAR[u.rar].w * (u.id === 'aspd' || u.id === 'mspd' || u.id === 'pull' ? SURV_ASPD_WEIGHT : 1) * (half(u) ? 1.7 : 1) * (u.id === 'wing' ? WING_CARD_W : 1);
   const out = [];
@@ -3716,34 +3776,36 @@ function drawChestUI() {
   }
   if (t >= chestEnd(c)) { ctx.font = `bold 14px ${FONT}`; ctx.fillStyle = `rgba(190,235,255,${.6 + .4 * Math.sin(time * 5)})`; ctx.fillText('点击继续', W / 2, H - 34); }
 }
-// ================= 组合技：指定的两种强化都升满，自动合成一个超级强化 =================
+// ================= 卡牌流派（2026-12-13，取代原来 5 个「两张配对」组合技）=================
+// 每个流派 3 张卡，每张升到一半上限（向上取整）算凑到；3 张都凑到就自动触发流派效果（沿用原组合技的效果和 P.syn 开关）
 const SYNERGY = [
-  { id: 'storm', a: 'spread', b: 'pierce', name: '贯穿风暴', desc: '所有伤害 +25%，子弹无限穿透', apply: s => { s.dmgMul *= 1.25; s.pierce += 99; } },
-  { id: 'reactive', a: 'armor', b: 'shield', name: '反应装甲', desc: '护盾充能快一倍，破盾时放出冲击波震开敌机' },
-  { id: 'rhythm', a: 'aspd', b: 'crit', name: '致命节奏', desc: '暴击伤害 2.5 倍 → 4 倍' },
-  { id: 'siphon', a: 'pull', b: 'od', name: '能量虹吸', desc: '捡经验晶体会充能，必杀伤害 +30%' },
-  { id: 'escort', a: 'wing', b: 'slow', name: '拦截编队', desc: '僚机伤害 +50%，攻速 +30%' },
+  { id: 'storm', name: '弹幕流', cards: ['dmg', 'spread', 'pierce'], desc: '所有伤害 +25%，子弹无限穿透', apply: s => { s.dmgMul *= 1.25; s.pierce += 99; } },
+  { id: 'escort', name: '僚机流', cards: ['wing', 'slow', 'aspd'], desc: '僚机伤害 +50%，攻速 +30%' },
+  { id: 'reactive', name: '近身流', cards: ['armor', 'shield', 'blast'], desc: '护盾充能快一倍，破盾时放出冲击波震开敌机' },
+  { id: 'siphon', name: '必杀流', cards: ['od', 'pull', 'crit'], desc: '捡晶体充能，必杀伤害 +30%，暴击 4 倍', also: ['rhythm'] },
 ];
 const upMaxLv = id => id === 'wing' ? 5 : UP_BY_ID[id].max;
 const upHave = (P, id) => Math.min(upMaxLv(id), id === 'wing' ? P.s.wingmen : P.ups[id] || 0);
-const synOf = id => SYNERGY.filter(y => y.a === id || y.b === id);
+const synOf = id => SYNERGY.filter(y => y.cards.includes(id));
+const synNeed = id => Math.ceil(upMaxLv(id) / 2);   // 这张卡升到几级算「凑到」
+const synGot = (P, y) => y.cards.filter(c => upHave(P, c) >= synNeed(c)).length;
 // 这张卡还升得满吗（2026-11-24，组合技提示用）：已经满了算能；否则要这套搭配现在还刷得出它，条件和 rollChoices 的卡池一致——
 // 卡自己的 cond（有些卡只给特定主武器 / 僚机，比如「贯穿弹头」）、强化种类满了不再出新种类、剩下还能拿的次数够不够。
 // synCan：组合技的两张卡都还升得满。凑不齐的组合技不在卡片上提示，也不给另一半加权（原来磁轨炮等搭配会一直提示到不了的「贯穿风暴」）
 function upCanMax(P, id) {
-  const need = upMaxLv(id) - upHave(P, id); if (need <= 0) return true;
+  const need = synNeed(id) - upHave(P, id); if (need <= 0) return true;
   const u = UP_BY_ID[id], got = P.ups[id] || 0;
   if (u.max - got < need || (u.cond && !u.cond(P)) || (u.surv && !SURV)) return false;
   if (upKinds(P) >= UP_KINDS && !u.noStack && id !== 'heal' && id !== 'wing' && !(got > 0)) return false;
   return true;
 }
-const synCan = (P, y) => upCanMax(P, y.a) && upCanMax(P, y.b);
+const synCan = (P, y) => y.cards.every(c => upCanMax(P, c));
 function synCheck() {
   const P = player;
   for (const y of SYNERGY) {
-    if (P.syn[y.id] || upHave(P, y.a) < upMaxLv(y.a) || upHave(P, y.b) < upMaxLv(y.b)) continue;
-    P.syn[y.id] = true; if (y.apply) y.apply(P.s, P);
-    floatText(P.x, P.y - 104, '组合技 · ' + y.name, 22, '#ffd780', 2.8); floatText(P.x, P.y - 80, y.desc, 13, '#ffe9b0', 2.8);
+    if (P.syn[y.id] || synGot(P, y) < y.cards.length) continue;
+    P.syn[y.id] = true; for (const k of y.also || []) P.syn[k] = true; if (y.apply) y.apply(P.s, P);
+    floatText(P.x, P.y - 104, y.name + ' · 成型', 22, '#ffd780', 2.8); floatText(P.x, P.y - 80, y.desc, 13, '#ffe9b0', 2.8);
     addPart({ t: 'ring', x: P.x, y: P.y, vx: 0, vy: 0, life: .7, max: .7, size: 190, c: '255,215,128' });
     addPart({ t: 'glow', x: P.x, y: P.y, vx: 0, vy: 0, life: .6, max: .6, size: 260, c: '255,215,128' });
     for (let i = 0; i < 36; i++) { const a = rnd(0, TAU), v = rnd(140, 340); addPart({ t: 'spark', x: P.x, y: P.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: .6, max: .6, c: '255,215,128' }); }
@@ -3834,7 +3896,8 @@ function onKey(e) {
   if (state === 'build') { const k = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8'].indexOf(e.code), ids = buildIds(); if (k >= 0 && ids[k]) buildAct((buildCtx.pad.b === 'mod' ? 'm:' : 'b:') + ids[k]); if (e.code === 'Escape' || e.code === 'KeyB') closeBuild(); return; }
   if (state === 'paused' && e.code === 'KeyQ') { quitRun(); return; }
   if (e.code === 'Space' && state === 'play') useBomb();
-  if (state === 'play' && (e.code === 'KeyE' || (e.code === 'Space' && SURV))) castUlt();
+  if (state === 'play' && e.code === 'KeyE') castUlt();
+  if (state === 'play' && SURV && e.code === 'Space' && !e.repeat) ultPress('key');   // 2026-12-13：空格和触屏按钮一样，点一下冲刺、按住放必杀
   if (e.code === 'KeyB' && state === 'play' && openNearBuild()) return;
   if (e.code === 'KeyP' || e.code === 'Escape') togglePause();
   if (e.code === 'KeyM') muted = !muted;
@@ -3850,7 +3913,7 @@ function onKey(e) {
   else if (e.code === 'Enter' && state === 'over') restartRun();
   if (state === 'title' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) cycleSkin(e.code === 'ArrowLeft' ? -1 : 1);
 }
-addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'Space') ultRelease('key'); });
 let drag = null;
 const JOY_R = 26;   // 浮动摇杆：拖出这么远（游戏坐标，手机上约半厘米）就全速
 // 按住时画出摇杆：底圈在圈心，小圆点在手指处
@@ -3882,7 +3945,7 @@ cv.addEventListener('pointerdown', e => {
     const r = rerollRect; if (r && p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h) reroll();
     return;
   }
-  if (state === 'play' && ultBtn && Math.hypot(p.x - ultBtn.x, p.y - ultBtn.y) < ultBtn.r) { const n0 = sndN; castUlt(); if (sndN === n0) sfxTap(); uiPressNow('ult', ultBtn.x - 33, ultBtn.y - 33); return; }
+  if (state === 'play' && ultBtn && Math.hypot(p.x - ultBtn.x, p.y - ultBtn.y) < ultBtn.r) { ultPress(e.pointerId); uiPressNow('ult', ultBtn.x - 33, ultBtn.y - 33); return; }
   if (p.x > W - 52 && p.y < 52) { togglePause(); sfxTap(); uiPressNow('pause', W - 44, 6); return; }
   if (state === 'play' && buildBtn && p.x > buildBtn.x - 8 && p.x < buildBtn.x + buildBtn.w + 8 && p.y > buildBtn.y - 8 && p.y < buildBtn.y + buildBtn.h + 8 && openNearBuild()) { sfxTap(); return; }
   if (state === 'paused') { if (!uiTap(p, a => { if (volAct(a)) return; if (a === 'quit') quitRun(); else togglePause(); })) { togglePause(); sfxTap(); } return; }
@@ -3909,8 +3972,8 @@ cv.addEventListener('pointermove', e => {
   }
   else if (drag) { player.tx = p.x + drag.ox; player.ty = p.y + drag.oy; player.useTarget = true; }
 });
-cv.addEventListener('pointerup', e => { if (state === 'starmap') smUp(toLocal(e), e); drag = null; if (player) player.joy = null; });
-cv.addEventListener('pointercancel', () => { drag = null; if (player) player.joy = null; });
+cv.addEventListener('pointerup', e => { if (state === 'starmap') smUp(toLocal(e), e); ultRelease(e.pointerId); drag = null; if (player) player.joy = null; });
+cv.addEventListener('pointercancel', e => { ultHold = null; drag = null; if (player) player.joy = null; });
 
 // ================= 特效 =================
 function addPart(p) { if (parts.length < 1200) parts.push(p); }
@@ -4140,8 +4203,44 @@ function nearestTargets(x, y, n, range) {
   return out;
 }
 // 统一结算命中：暴击 / 雷电链
+// ================= 精英弱点 + 预警炮击（2026-12-13，方案二）=================
+// 精英慢慢转向你（ELITE_TURN 弧度/秒），正面 ±63° 有护盾（伤害 ×ELITE_FRONT），背后 ±65° 是弱点（×ELITE_BACK，并打断它开火）；
+// 用冲刺绕到它侧后方打。精英每 ELITE_BLAST_CD 秒在你周围亮三个红圈，1.1 秒后炸开（复用迫击炮的 shell），冲刺躲开
+const ELITE_TURN = .9, ELITE_FRONT = .5, ELITE_BACK = 2, ELITE_BLAST_CD = 7;
+function eliteStep(e, edt) {
+  const h = hitPt(), want = Math.atan2(h.y - e.y, h.x - e.x);
+  if (e.face === undefined) e.face = want;
+  const df = ((want - e.face + Math.PI * 3) % TAU) - Math.PI; e.face += clamp(df, -ELITE_TURN * edt, ELITE_TURN * edt);
+  e.fx = Math.cos(e.face); e.fy = Math.sin(e.face);
+  if (e.weakT > 0) e.weakT -= edt;
+  e.blastT = (e.blastT ?? rnd(3, 5)) - edt;
+  if (e.blastT <= 0 && onScreen(e) && !player.dead) {
+    e.blastT = ELITE_BLAST_CD;
+    for (let i = 0; i < 3; i++) { const a = rnd(0, TAU), r = i ? rnd(70, 115) : 0; survFx.push({ k: 'shell', x: h.x + Math.cos(a) * r, y: h.y + Math.sin(a) * r, t: 0, delay: 1.1, r: 46 }); }
+    tone(120, .2, 'square', .05, -.3);
+  }
+}
+function eliteHitK(e, x, y) {
+  let hx = x, hy = y, ex = e.x, ey = e.y;
+  if (SF_ROT) { [hx, hy] = sfBack(hx, hy); [ex, ey] = sfBack(ex, ey); }
+  if (Math.hypot(hx - ex, hy - ey) < 4) return 1;   // 没有方向的伤害（必杀、爆炸中心）不分正反面
+  const df = Math.abs(((Math.atan2(hy - ey, hx - ex) - e.face + Math.PI * 3) % TAU) - Math.PI);
+  if (df < 1.1) return ELITE_FRONT;
+  if (df > 2.05) { if (!(e.weakT > 0)) { e.weakT = 1.5; e.fireT = Math.max(e.fireT || 0, .8); floatText(e.x, e.y - e.r - 10, '弱点', 13, '#ff8a8a', .6); } return ELITE_BACK; }
+  return 1;
+}
+// 正面护盾：一道青色弧光；背后：一团跳动的红光
+function drawEliteGuard(e) {
+  const R = e.r * 1.25, pu = .6 + .4 * Math.sin(time * 6 + e.x * .01);
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  ctx.lineWidth = 4; ctx.strokeStyle = `rgba(120,220,255,${.45 * pu + .2})`; ctx.beginPath(); ctx.arc(e.x, e.y, R, e.face - 1.1, e.face + 1.1); ctx.stroke();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(220,250,255,.6)'; ctx.stroke();
+  drawGlow(e.x - Math.cos(e.face) * e.r * .8, e.y - Math.sin(e.face) * e.r * .8, 16 + 6 * pu, '255,80,80', .55 * pu + (e.weakT > 1.2 ? .4 : 0));
+  ctx.restore();
+}
 function applyHit(t, base, x, y, rgb = '120,220,255', proc = 1) {
-  const S = player.s, crit = Math.random() < S.crit, d = base * (crit ? (player.syn.rhythm ? 4 : 2.5) : 1);
+  const S = player.s, crit = Math.random() < S.crit; let d = base * (crit ? (player.syn.rhythm ? 4 : 2.5) : 1);
+  if (t.kind === 'e' && t.ref.elite && t.ref.face !== undefined) d *= eliteHitK(t.ref, x, y);
   if (t.kind === 'e') { damageEnemy(t.ref, t.ref.burn > 0 && player.weapon === 'flame' && player.branch.flame === 'melt' ? d * 1.4 : d); const dx = t.ref.x - player.x, dy = t.ref.y - player.y, l = Math.hypot(dx, dy) || 1, k = Math.min(d, 30) * 5; push(t.ref, dx / l * k, dy / l * k); }
   else if (t.kind === 't') damageTurret(t.ref, d);
   else if (t.kind === 'p') foeHit(t.ref, d);
@@ -4774,10 +4873,9 @@ function heBoom(b) {
 }
 function hurtPlayer(dmg = 1) {
   const P = player;
-  if (P.inv > 0 || P.dead || gm.god || DEMO) return;
+  if (P.inv > 0 || P.dashInv > 0 || P.dead || gm.god || DEMO) return;
   if (storm && phase === 'storm') storm.hits++;
   if (Math.random() < P.s.dodge) { P.inv = .5; floatText(P.x, P.y - 40, 'MISS', 16, '#bff6ff', .6); return; }
-  if (SKINS[curSkin].sig.id === 'blink' && sigOn() && !(P.blinkT > 0)) { sigBlink(); return; }   // 雷霆闪现：这一下闪开
   if (P.blz) { if (P.blz > .05) floatText(P.x, P.y - 50, '炽燃熄灭', 13, '#ffb080', .8); P.blz = 0; P.blzMax = false; }   // 炽燃：被击中清零
   if (P.s.shield > 0) {
     P.s.shield--; P.inv = 1; tone(500, .2, 'sine', .07, 2);
@@ -4827,7 +4925,7 @@ function drawDefAlert() {
   ctx.fillStyle = `rgba(${lc},${.9 * pu})`; ctx.fillRect(0, y - 30, W, 2); ctx.fillRect(0, y + 50, W, 2);
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
   ctx.font = `900 34px ${FONT}`; ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(30,4,4,.9)'; const ttl = defAlert.assault ? '敌军总攻' : defAlert.prep ? '夺下星球' : '敌军反攻'; ctx.strokeText(ttl, W / 2, y); ctx.shadowColor = `rgba(${lc},${pu})`; ctx.shadowBlur = 18; ctx.fillStyle = '#fff'; ctx.fillText(ttl, W / 2, y); ctx.shadowBlur = 0;
-  ctx.font = `bold 15px ${FONT}`; ctx.lineWidth = 3; const sub = defAlert.assault ? '最后一波 · 守住就赢' : defAlert.prep ? `敌军 ${DEF_PREP} 秒后反攻 · 抓紧采矿建造` : `守到第 ${defAlert.wave} 波 · 跟着箭头迎击`; ctx.strokeText(sub, W / 2, y + 34); ctx.fillStyle = '#ffe2b0'; ctx.fillText(sub, W / 2, y + 34);
+  ctx.font = `bold 15px ${FONT}`; ctx.lineWidth = 3; const sub = defAlert.assault ? '最后一波 · 守住就赢' : defAlert.prep ? `敌军 ${DEF_PREP} 秒后反攻 · 抓紧采矿建造` : `守住 ${DEF_AFTER} 波 · 跟着箭头迎击`; ctx.strokeText(sub, W / 2, y + 34); ctx.fillStyle = '#ffe2b0'; ctx.fillText(sub, W / 2, y + 34);
   ctx.restore();
 }
 function loseWingman() {
@@ -4979,7 +5077,7 @@ function updateEnemies(dt) {
     // 减速：只有雷霆「电磁麻痹」造成的减速才冒小闪电（熔火「熔甲灼烧」的减速不冒，闪电是雷霆的专属）
     if (e.slow > 0) { e.slow -= dt; if (e.emp > 0) e.emp -= dt; edt = Math.min(edt, dt * .4); if (e.emp > 0 && Math.random() < dt * 6) boltFx(e.x + rnd(-e.r, e.r), e.y + rnd(-e.r, e.r), e.x + rnd(-e.r, e.r), e.y + rnd(-e.r, e.r), LOOK.emis); }
     e.t += edt;
-    if (SURV) survEnemyMove(e, edt);
+    if (SURV) { survEnemyMove(e, edt); if (e.elite) eliteStep(e, edt); }
     else if (e.type === 'fighter' || e.type === 'sniper' || e.type === 'acidbat' || e.type === 'hive' || e.type === 'sentinel' || e.type === 'wraith') {
       if (e.stopY !== undefined && e.y < e.stopY && e.hold > 0) e.y += (e.stopY - e.y + 20) * edt * 2.2;
       else if (e.hold > 0) { e.hold -= edt; e.x += Math.sin(e.t * 1.5 + e.ph) * 30 * edt; }
@@ -6319,7 +6417,7 @@ const SKINS = {
   phantom: { name: '暗影', weapon: 'wave', sig: { id: 'decoy', unlock: 3, name: '影子诱饵', desc: '每 10 秒留下影子，附近敌人 3 秒内改打影子，影子消失时炸伤周围' }, ramp: ['#040407', '#1b1d2b', '#363a52', '#666c8c'], emis: '200,110,255', flame: '150,60,255', flame2: '210,140,255', core: '255,55,120', acc2: '#efd2ff' },
   frost: { name: '霜蝎', weapon: 'thunder', hull: 'twin', sig: { id: 'icewall', unlock: 3, name: '冰霜壁垒', desc: '每 12 秒机体周围立起冰壁 5 秒，撞上的敌机被冻住 1 秒，敌弹被挡下' }, ramp: ['#03101a', '#0f3a56', '#2f86b8', '#a8e4ff'], emis: '160,240,255', flame: '90,200,255', flame2: '200,250,255', core: '255,80,120', acc2: '#d8f8ff' },
   owl: { name: '夜枭', weapon: 'vulcan', hull: 'delta', sig: { id: 'reflect', unlock: 3, name: '相位反射', desc: '充能满后，贴身的敌弹被反弹回去打敌人' }, ramp: ['#070904', '#262e16', '#5a6a32', '#c8d498'], emis: '190,255,120', flame: '120,230,60', flame2: '210,255,150', core: '255,90,40', acc2: '#e8ffc0' },
-  storm: { name: '苍雷', weapon: 'thunder', hull: 'fsw', sig: { id: 'blink', unlock: 3, name: '雷霆闪现', desc: '每 10 秒一次，快被打中时自动闪到旁边躲开' }, ramp: ['#03071a', '#122a6a', '#3a6ad8', '#dce6ff'], emis: '140,220,255', flame: '80,140,255', flame2: '180,220,255', core: '255,230,60', acc2: '#d8e8ff' },
+  storm: { name: '苍雷', weapon: 'thunder', hull: 'fsw', sig: { id: 'blink', unlock: 3, name: '雷霆疾走', desc: '每次冲刺在路上落下三道雷，打伤附近的敌人' }, ramp: ['#03071a', '#122a6a', '#3a6ad8', '#dce6ff'], emis: '140,220,255', flame: '80,140,255', flame2: '180,220,255', core: '255,230,60', acc2: '#d8e8ff' },
   gold: { name: '黄金', weapon: 'laser', sig: { id: 'harvest', unlock: 3, name: '黄金收割', desc: '每击毁 20 个敌人，主武器伤害 +2%，整局有效，最多 +40%' }, ramp: ['#1e1204', '#7a5212', '#c99a34', '#f4d680'], emis: '255,250,220', flame: '255,170,50', flame2: '255,230,150', core: '255,40,90', acc2: '#fff6c0' },
   // 铁砧（2026-11-23 第 8 台）：重装炮台机，原配磁轨炮。专属「架炮」站住不动才生效；必杀「撞锤冲锋」由玩家自己操控去撞
   anvil: { name: '铁砧', weapon: 'rail', sig: { id: 'deploy', unlock: 3, name: '架炮', desc: '停住 1 秒后架起炮架，主武器伤害 +35%、攻速 +20%，一动就收起' }, ramp: ['#06090a', '#1c2428', '#465158', '#a8b8bc'], emis: '80,255,200', flame: '40,220,170', flame2: '170,255,225', core: '255,120,60', acc2: '#c8ffe8' },
@@ -6429,7 +6527,10 @@ function fighterEffect(id) { const s = save.fighters[id] || 1; return `专属技
 const DOOM_CR = 5;   // 击毁不再给星晶（只有首领、占领、基地产出给）；终结潮每坚持 1 秒 +5
 const tierK = t => 1 + .4 * t;   // 难度阶梯：每高一档，本局星晶 +40%
 function rewardStage() { save.crystals += STAGE_REWARD; player.earned = (player.earned || 0) + STAGE_REWARD; persist(); }
-function rewardRun() { const r = SURV && survDoom ? Math.floor(survDoom.t * DOOM_CR * tierK(runTier)) : 0; player.doomCr = r; if (capRes) capRes.doomCr = r; if (r) { save.crystals += r; player.earned = (player.earned || 0) + r; persist(); } }
+function rewardRun() { const r = SURV && survDoom ? Math.floor(survDoom.t * DOOM_CR * tierK(runTier)) : 0; player.doomCr = r; if (capRes) capRes.doomCr = r; if (r) { save.crystals += r; player.earned = (player.earned || 0) + r; persist(); }
+  // 2026-12-13 失败也给一点：打爆了巨舰但没守住（星球被夺回 / 飞机被击毁），给 STAGE_REWARD 的星晶
+  const tp = PLANET && !capRes ? planets.find(q => q.def && !q.owned) : null; player.runStep = objStep(PLANET ? planetTarget() : null);
+  if (tp) { const c = Math.round(STAGE_REWARD * tierK(runTier)); player.consol = c; save.crystals += c; player.earned = (player.earned || 0) + c; persist(); } }
 
 // ---------- 合成材料（2026-11-22）：抽卡只出设计图，设计图 + 材料才能合成战机 / 装备 ----------
 const MATS = [{ id: 'alloy', name: '合金', c: '150,205,255' }, { id: 'core', name: '能量核', c: '90,255,190' }, { id: 'star', name: '星核', c: '255,200,80' }];
@@ -8381,7 +8482,8 @@ function sigStatus() {
   if (id === 'blaze') return { t: '+' + Math.round((P.blz || 0) * 100) + '%', on: !!P.blzMax };
   if (id === 'decoy') return P.decoy ? { t: '诱饵中', on: true } : { t: pct };
   if (id === 'icewall') return P.wall ? { t: '冰壁中', on: true } : { t: pct };
-  if (id === 'reflect' || id === 'blink') return (P.sigReady || 0) >= 1 ? { t: '就绪', on: true } : { t: pct };
+  if (id === 'reflect') return (P.sigReady || 0) >= 1 ? { t: '就绪', on: true } : { t: pct };
+  if (id === 'blink') return { t: `冲刺 ${P.dashN ?? DASH_N}`, on: (P.dashN ?? DASH_N) > 0 };
   if (id === 'harvest') return { t: '+' + Math.round((P.hvN || 0) * 2 * (P.sigK || 1)) + '%', on: (P.hvN || 0) >= 20 };
   if (id === 'deploy') return P.dep ? { t: '架炮中', on: true } : { t: pct };
   if (id === 'mirror') return P.mirror ? { t: '分身中', on: true } : { t: pct };
@@ -8462,8 +8564,8 @@ function fireSig(dt, rate) {
       }
     }
   } else if (sig.id === 'blink') {
-    // 雷霆闪现：冷却（10 秒，星级越高越短）好了以后，快被打中时自动闪开（见 hurtPlayer / sigBlink）
-    P.blinkT = Math.max(0, (P.blinkT || 0) - dt); P.sigReady = 1 - P.blinkT / (10 / K);
+    // 雷霆疾走（2026-12-13，原雷霆闪现）：冲刺结束时在路上落雷，见 dashStep
+    P.sigReady = (P.dashN ?? DASH_N) / DASH_N;
   } else if (sig.id === 'harvest') {
     // 黄金收割：每击毁 20 个敌人主武器伤害 +2%（× 星级），整局有效，最多 20 层（见 killEnemy）
     P.sigReady = Math.min(1, (P.hvN || 0) / 20);
@@ -8532,7 +8634,6 @@ function drawSig() {
   if (on && id === 'blaze' && P.blz > .02) { const k = P.blz / (.45 * (P.sigK || 1)); drawGlow(P.x, P.y + 10, 40 + 42 * k, '255,120,40', .12 + .38 * k); drawGlow(P.x, P.y + 26, 26 + 20 * k, '255,200,90', .1 + .3 * k); }   // 炽燃：越烧越旺
   if (on && id === 'harvest' && P.hvN > 0) { const k = P.hvN / 20; drawGlow(P.x, P.y, 50 + 32 * k, '255,210,90', .1 + .28 * k); }   // 黄金收割：层数越多金光越亮
   if (on && id === 'reflect' && P.sigReady >= 1) drawGlow(P.x, P.y + HIT_OY, 50 + Math.sin(time * 6) * 6, '200,160,255', .35);   // 相位反射充能满
-  if (on && id === 'blink' && !(P.blinkT > 0)) drawGlow(P.x, P.y + HIT_OY, 38 + Math.sin(time * 8) * 4, '150,215,255', .28);   // 雷霆闪现就绪
   if (on && id === 'deploy') {   // 架炮：正在架时脚下的光越来越亮；架好后脚下一圈慢慢转的能量环
     if (P.dep) { const nv = fxGet('nova', '80,255,200'), sz = 112 + Math.sin(time * 5) * 5; drawGlow(P.x, P.y + HIT_OY, 50, '80,255,200', .24); if (nv) { ctx.globalAlpha = .55; ctx.save(); ctx.translate(P.x, P.y + HIT_OY); ctx.rotate(time * .6); ctx.drawImage(nv, -sz / 2, -sz / 2, sz, sz); ctx.restore(); ctx.globalAlpha = 1; } }
     else if (P.depT > .12) drawGlow(P.x, P.y + HIT_OY, 22 + 30 * Math.min(1, P.depT), '80,255,200', .2 * Math.min(1, P.depT));
@@ -9724,7 +9825,7 @@ function drawWorld(demo) {
   drawRifts();
   if (SURV && !demo) drawEvtWorld();
   if (SURV) drawNewFoeFx();   // 随机事件：运输舰的金光、被围的友军、陨石雨预警（画在敌机下面）
-  for (const e of enemies) if (e.y > -60 && (!SURV || (e.y < H + 80 && e.x > -80 && e.x < W + 80))) { drawEnemy(e); if (e.burn > 0) drawBurn(e); }
+  for (const e of enemies) if (e.y > -60 && (!SURV || (e.y < H + 80 && e.x > -80 && e.x < W + 80))) { drawEnemy(e); if (e.elite && e.face !== undefined) drawEliteGuard(e); if (e.burn > 0) drawBurn(e); }
   if (SURV) drawSurvFx();
   drawStuns();
   if (!demo) drawEnemyLevels();
@@ -10199,7 +10300,7 @@ function drawChoice() {
     cardWrap(u.desc, cx, y + 160, iw, 17);
     // 套装提示：卡内底部一行金字
     let syn = null;
-    for (const sy of synOf(u.id)) { if (player.syn[sy.id] || !synCan(player, sy)) continue; const o = sy.a === u.id ? sy.b : sy.a; syn = [`◆ ${sy.name}`, `${UP_BY_ID[o].name} ${upHave(player, o)}/${upMaxLv(o)}`]; break; }
+    for (const sy of synOf(u.id)) { if (player.syn[sy.id] || !synCan(player, sy)) continue; const miss = sy.cards.filter(c => c !== u.id && upHave(player, c) < synNeed(c)).map(c => UP_BY_ID[c].name); syn = [`◆ ${sy.name} ${synGot(player, sy)}/3`, miss.length ? '还差 ' + miss.join(' ') : '其余已凑齐']; break; }
     if (syn) { ctx.font = `bold 10px ${FONT}`; ctx.fillStyle = '#ffd780'; ctx.fillText(syn[0], cx, y + h - 76, iw); ctx.fillStyle = 'rgba(255,215,128,.75)'; ctx.fillText(syn[1], cx, y + h - 62, iw); }
     // 等级格 + 升级前后
     if (L) {
@@ -10288,7 +10389,7 @@ function drawHUD() {
   if (pk) pressLit(pk, () => btnFace(W - 44, 6, 38, 38, '', { tint: 'steel' })); pressEnd(pk); }
   ctx.font = `bold 11px ${FONT}`; ctx.fillStyle = 'rgba(190,240,255,.85)'; ctx.textAlign = 'right';
   ctx.fillText(SURV ? '生存 ' + fmtTime(survT) : 'STAGE ' + stage, W - 8, 58);
-  if (SURV) { ctx.font = `bold 11px ${FONT}`; ctx.fillStyle = survDoom ? '#ff8a7a' : survWave.on ? '#ffd28a' : '#9fe8ff'; ctx.fillText(survDoom ? `终结潮 · ${fmtTime(survDoom.t)}` : survWave.on ? `第 ${survWave.n}` + (survWaveGoal() ? `/${survWaveGoal()}` : '') + ' 波' : `下一波 ${Math.ceil(survWave.t)}`, W - 8, 74); }
+  if (SURV) { ctx.font = `bold 11px ${FONT}`; ctx.fillStyle = survDoom ? '#ff8a7a' : survWave.on ? '#ffd28a' : '#9fe8ff'; ctx.fillText(survDoom ? `终结潮 · ${fmtTime(survDoom.t)}` : survWave.on ? (survWaveGoal() ? `守住 第 ${Math.max(1, survWave.n - survWaveGoal() + DEF_AFTER)}/${DEF_AFTER} 波` : `第 ${survWave.n} 波`) : `下一波 ${Math.ceil(survWave.t)}`, W - 8, 74); }
   ctx.textAlign = 'left';
 
   // （连击只用来给分数加倍，随分数系统一起取消，不再显示）
@@ -10324,6 +10425,11 @@ function drawHUD() {
     titleText('必杀', bx, by - (touchUI ? 0 : 3), 14, full ? '#ffffff' : 'rgba(215,235,255,.72)', full ? 'rgba(255,210,120,.9)' : null);
     if (!touchUI) { ctx.font = `bold 9px ${FONT}`; ctx.fillStyle = full ? '#ffe9a0' : 'rgba(200,230,255,.5)'; ctx.fillText(SURV ? '空格' : 'E', bx, by + 11); }
     if (pk) pressLit(pk, () => btnFace(bx - 33, by - 33, 66, 66, '', { tint: full ? 'gold' : 'blue' })); pressEnd(pk);
+    if (SURV && player) {   // 冲刺格（按钮上方）+ 按住蓄力圈
+      const n = player.dashN ?? DASH_N, cd = player.dashCd > 0 ? 1 - player.dashCd / DASH_CD : 0;
+      for (let i = 0; i < DASH_N; i++) { const x = bx - 13 + i * 15, y = by - 43; ctx.fillStyle = 'rgba(0,0,0,.55)'; roundRect(x, y, 11, 5, 2.5); ctx.fill(); const f = i < n ? 1 : i === n ? cd : 0; if (f > 0) { ctx.fillStyle = i < n ? '#9ff0ff' : 'rgba(159,240,255,.45)'; roundRect(x, y, 11 * f, 5, 2.5); ctx.fill(); } }
+      const h = ultHold; if (h && !h.fired && full) { const q = clamp((nowS() - h.t0) / ULT_HOLD, 0, 1); ctx.lineWidth = 4; ctx.strokeStyle = '#fff3c8'; ctx.beginPath(); ctx.arc(bx, by, 36, -Math.PI / 2, -Math.PI / 2 + TAU * q); ctx.stroke(); }
+    }
     ctx.textBaseline = 'alphabetic';
   }
   // 主武器
@@ -10479,6 +10585,11 @@ function drawGameOver() {
   ctx.font = `900 48px ${FONT}`; ctx.fillStyle = player.quit ? '#8fe6ff' : player.lostPlanet ? '#ffa04a' : '#ff5a4a'; ctx.fillText(player.quit ? '本局结束' : player.lostPlanet ? '星球被夺回' : '任务失败', W / 2, 230);
   ctx.shadowBlur = 0;
   if (SURV && survDoom) { ctx.font = `bold 15px ${FONT}`; ctx.fillStyle = '#ffb090'; ctx.fillText(`终结潮中坚持 ${fmtTime(survDoom.t)} · 星晶 +${player.doomCr || 0}`, W / 2, 268); }
+  else if (PLANET && !player.quit && player.runStep >= 0) {   // 输在第几步、为什么
+    const st = Math.min(3, player.runStep), why = player.lostPlanet ? '星球受损太重' : '飞机被击毁';
+    ctx.font = `bold 15px ${FONT}`; ctx.fillStyle = '#ffd0a0'; ctx.fillText(`停在第 ${st + 1} 步「${OBJ_STEPS[st]}」 · ${why}`, W / 2, 265);
+    if (player.consol) { ctx.font = `13px ${FONT}`; ctx.fillStyle = '#bff4ff'; ctx.fillText(`已击毁巨舰 · 星晶 +${player.consol}`, W / 2, 282); }
+  }
   ctx.font = `bold 20px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText(SURV ? `存活 ${fmtTime(survT)}  ·  第 ${survWave.n} 波` : `到达第 ${stage} 关`, W / 2, 300);
   ctx.font = `16px ${FONT}`; ctx.fillStyle = '#9fe2ff'; ctx.fillText(`击毁 ${fmt(player.kills || 0)}` + (SURV ? `  ·  最久 ${fmtTime(survBest)}` : ''), W / 2, 334);
   ctx.font = `bold 17px ${FONT}`; ctx.fillStyle = '#bff4ff'; const t = '本局获得星晶  ' + fmt(player.earned || 0), tw = ctx.measureText(t).width;
