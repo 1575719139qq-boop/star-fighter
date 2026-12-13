@@ -1508,7 +1508,14 @@ function pylonMove(e, edt) {
   return true;
 }
 // 收割者 reaper：不打你，去吃地上的经验晶体（飞向你的不吃），吃得越多越大越硬；打爆把吃掉的多吐 25% 出来
+// 收割者显眼化（2026-12-13，用户：收割者最难看到）：整体画大 REAPER_K 倍、常亮品红光（经验晶体是青色）；吃过晶体后跑到屏幕外，边上有品红箭头指着
+const REAPER_K = 1.2, REAPER_C = '255,70,190';
+function reaperArrows() {
+  const h = hitPt(), far = enemies.filter(e => e.type === 'reaper' && e.hp > 0 && e.eat && !onScreen(e)).sort((a, b) => Math.hypot(a.x - h.x, a.y - h.y) - Math.hypot(b.x - h.x, b.y - h.y)).slice(0, 2);
+  for (const e of far) edgeArrow(e.x, e.y, REAPER_C);
+}
 function reaperMove(e, edt) {
+  if (e.grow === undefined) e.grow = REAPER_K;
   let best = null, bd = 700 * 700;
   for (const q of pickups) { if (q.k !== 'X' || q.pull || q.got) continue; const d = (q.x - e.x) ** 2 + (q.y - e.y) ** 2; if (d < bd) { bd = d; best = q; } }
   if (!best) return false;   // 没东西吃：和远程型一样绕着你
@@ -1516,8 +1523,8 @@ function reaperMove(e, edt) {
   e.x += dx / d * Math.min(d, sp); e.y += dy / d * Math.min(d, sp); e.x0 = e.x; e.fx = dx; e.fy = dy; e.fireT = 99;
   if (d < e.r + 10) {
     best.got = true; e.eat = (e.eat || 0) + best.v;
-    const add = best.v * 3 * lvHpK(e.elv || 1); e.hp += add; e.maxHp += add; e.grow = 1 + .6 * Math.min(1, e.eat / 80);
-    if (enemyOnScr(e)) addPart({ t: 'glow', x: e.x, y: e.y, vx: 0, vy: 0, life: .2, max: .2, size: 30, c: '110,240,255' });
+    const add = best.v * 3 * lvHpK(e.elv || 1); e.hp += add; e.maxHp += add; e.grow = REAPER_K + .6 * Math.min(1, e.eat / 80);
+    if (enemyOnScr(e)) addPart({ t: 'glow', x: e.x, y: e.y, vx: 0, vy: 0, life: .25, max: .25, size: 40, c: REAPER_C });
   }
   return true;
 }
@@ -1559,7 +1566,7 @@ function drawNewFoeFx() {
       if (pylonOn(e)) { ctx.strokeStyle = 'rgba(255,60,40,.55)'; ctx.lineWidth = PYLON_W * 2.4; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.strokeStyle = '#ffd8c8'; ctx.lineWidth = 2.5; ctx.stroke(); drawGlow(ax, ay, 22, '255,70,50', .8); drawGlow(bx, by, 22, '255,70,50', .8); }
       else if (Math.hypot(e.x - e.mate.x, e.y - e.mate.y) < PYLON_GAP + 120) { ctx.setLineDash([6, 8]); ctx.strokeStyle = `rgba(255,80,60,${.35 + .35 * Math.sin(time * 30)})`; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.setLineDash([]); }
     }
-    if (e.type === 'reaper' && e.eat) drawGlow(e.x, e.y, e.r * 2.2 * (e.grow || 1), '110,240,255', .25);
+    if (e.type === 'reaper') { const g = e.grow || REAPER_K, pu = .7 + .3 * Math.sin(time * 5 + e.x * .02); drawGlow(e.x, e.y, e.r * 2.6 * g, REAPER_C, (.6 + (e.eat ? .25 : 0)) * pu); ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.strokeStyle = `rgba(${REAPER_C},${.55 * pu})`; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(e.x, e.y, e.r * 1.55 * g, 0, TAU); ctx.stroke(); ctx.restore(); }   // 2026-12-13：常亮品红光，和青色经验晶体区分开
   }
   ctx.restore();
 }
@@ -10059,7 +10066,7 @@ function render() {
   if (PLANET && state !== 'over') drawPlanetEnv();
   drawHUD();
   if (PLANET && state !== 'over') drawPlanetHud();
-  if (SURV && state !== 'over') { drawEvtHud(); drawSideNotes(); drawDefAlert(); drawJoystick(); }
+  if (SURV && state !== 'over') { reaperArrows(); drawEvtHud(); drawSideNotes(); drawDefAlert(); drawJoystick(); }
   if (SURV && state !== 'over') drawOwnedCards();
   drawUltCut();
 
