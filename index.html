@@ -2394,8 +2394,8 @@ const WIN_HOLD = 2.6; let winEnd = 0;
 const BUILDS = {
   turret: { name: '炮塔', gl: 'turret', c: '255,150,90', cost: [30, 50, 80], hp: 120, desc: lv => `每 ${(1.1 - .25 * (lv - 1)).toFixed(2)} 秒射击一次` },
   silo: { name: '导弹井', gl: 'burst', c: '255,110,90', cost: [50, 80, 120], hp: 120, desc: lv => `每 ${(3.4 - .6 * (lv - 1)).toFixed(1)} 秒轰炸一片敌人` },
-  repair: { name: '维修站', gl: 'cross', c: '110,255,160', cost: [20, 32, 50], hp: 100, desc: lv => `每 ${20 - 4 * (lv - 1)} 秒修护甲和建筑` },
-  miner: { name: '采矿机', gl: 'ore', c: '255,210,90', cost: [12, 20, 32], hp: 100, desc: lv => `每 ${(6 - 1.5 * (lv - 1)).toFixed(1)} 秒产 1 矿石` },
+  repair: { name: '维修站', gl: 'cross', c: '110,255,160', cost: [20, 32, 50], hp: 100, desc: lv => `每 ${REPAIR_T[lv - 1]} 秒修 1 格护甲` },
+  miner: { name: '采矿机', gl: 'ore', c: '255,210,90', cost: [12, 20, 32], hp: 100, desc: lv => `每 ${MINER_T[lv - 1]} 秒产 1 矿石` },
   aegis: { name: '护盾', gl: 'bubble', c: '110,220,255', cost: [1, 1, 1], hp: 1, desc: lv => `${AEGIS_N(lv)} 片护盾绕星球快转，挡敌弹、撞开敌机` },   // 护盾环（2026-11-23），只走建造卡
   mod: { name: '指挥中心', gl: 'wrench', c: '120,220,255', cost: [10], hp: 120, one: true, desc: () => '我方在这颗星球的据点' },   // 只给指挥中心用（改装台 2026-11-22 删掉了）
 };
@@ -2477,7 +2477,8 @@ function baseStep(p, dt) {
   buildNear = nearB;
   aegisStep(p, dt);
   for (const id in p.rings || {}) {   // 炮塔环 / 导弹井环：整圈转，各自找目标
-    const r = p.rings[id]; r.rot += TAU / RING_PERIOD * dt; ringPos(r);
+    const r = p.rings[id]; if (r.ground) { groundRingStep(p, r, dt); continue; }
+    r.rot += TAU / RING_PERIOD * dt; ringPos(r);
     for (const s of r.u) { s.t -= dt; if (s.t <= 0) towerFire(p, s, p.x + s.dx, p.y + s.dy); }
   }
   // 攻城炮弹落到它瞄的那块地才算破坏；别的敌弹（打你的流弹）从设施上空飞过，不算
@@ -2554,12 +2555,27 @@ function drawAegis(p) {
 }
 // 炮塔环 / 导弹井环（2026-11-23）：选一次就在星球外围铺满一整圈（座数 = 地基数，8–14），整圈 50 秒绕星球转一周，各自转向瞄准；
 // 两个环同一高度、错开半格，不占采矿机 / 维修站的地基；环上的炮台不会被打坏，终结潮开始时和其他建筑一起炸掉
-const RING_TYPES = ['turret', 'silo'], RING_OUT = 125, RING_PERIOD = 50;
+const RING_TYPES = ['turret', 'silo', 'miner', 'repair'], RING_OUT = 125, RING_PERIOD = 50;
+// 2026-12-13（用户：每样只要一座、固定升级这一座、全球都显示）：采矿机 / 维修站也做成「环」——建一次，星球地面上和地基错开铺一整圈（只是显示），
+// 效果按一座算：GROUND_OFF 是在两个地基之间的位置；MINER_T / REPAIR_T 是每级的间隔（原来每座 6 / 4.5 / 3 秒、20 / 16 / 12 秒，可以建好几座）
+const GROUND_OFF = { miner: .25, repair: .75 }, MINER_T = [4, 2.6, 1.6], REPAIR_T = [16, 11, 7];
 const isRing = id => RING_TYPES.includes(id);
 function ringMake(p, id, lv) {
-  const n = p.sites.filter(o => !o.hub).length, off = id === 'silo' ? .5 : 0, r = { id, lv, R: p.baseR + RING_OUT, rot: 0, u: [] };
+  const n = p.sites.filter(o => !o.hub).length, gr = GROUND_OFF[id] !== undefined, off = gr ? GROUND_OFF[id] : id === 'silo' ? .5 : 0, r = { id, lv, R: gr ? p.baseR : p.baseR + RING_OUT, rot: 0, u: [], ground: gr, t: 1 };
   for (let k = 0; k < n; k++) { const a = p.baseA + (k + off) / n * TAU; r.u.push({ p, b: id, lv, a0: a, a, dx: 0, dy: 0, t: rnd(0, 1), aim: a + Math.PI / 2, hit: 0, hp: 1, max: 1, armed: true, ring: true }); }
   ringPos(r); return r;
+}
+// 地面环（采矿机 / 维修站）：一整圈只是显示，产出 / 维修按一座算
+function groundRingStep(p, r, dt) {
+  if ((r.t -= dt) > 0) return;
+  const P = player, vis = r.u.filter(s => { const x = p.x + s.dx, y = p.y + s.dy; return x > -40 && x < W + 40 && y > -40 && y < H + 40; });
+  if (r.id === 'miner') {
+    r.t = MINER_T[r.lv - 1]; ore += oreMul; oreGot += oreMul;
+    const s = vis[Math.random() * vis.length | 0]; if (s) floatText(p.x + s.dx, p.y + s.dy - 26, '+1', 11, '#ffd27a', .9);
+  } else if (r.id === 'repair') {
+    if (!p.inOrbit) { r.t = 2; return; }
+    r.t = REPAIR_T[r.lv - 1]; if (P.armor < P.maxArmor) { P.armor++; floatText(P.x, P.y - 50, '基地维修 +1', 15, '#7dff9a'); }
+  }
 }
 function ringPos(r) { for (const s of r.u) { s.a = s.a0 + r.rot; s.dx = Math.cos(s.a) * r.R; s.dy = Math.sin(s.a) * r.R; s.lv = r.lv; } }
 function ringFx(p, r, txt) {
@@ -2580,8 +2596,9 @@ function buildChoices(p) {
     }
     if (isRing(id)) {
       const B = BUILDS[id], r = rings[id], lv = blv[id] || 1, max = buildMax(id);
-      if (!r) out.push({ id: 'b+' + id, name: '建造' + B.name + '环', desc: `环绕星球 ${pads} 座 · ` + B.desc(lv), rar: RAR_BUILD, gl: B.gl, color: B.c, bd: { id, up: false } });
-      else if (lv < max) out.push({ id: 'b^' + id, name: B.name + '环升级', desc: B.desc(lv + 1), rar: RAR_BUILD, gl: B.gl, color: B.c, bd: { id, up: true, L: { cur: lv, max, txt: `${r.u.length} 座 Lv${lv} → ${lv + 1}` } } });
+      const gr = GROUND_OFF[id] !== undefined, nm = gr ? B.name : B.name + '环';
+      if (!r) out.push({ id: 'b+' + id, name: '建造' + nm, desc: (gr ? '' : `环绕星球 ${pads} 座 · `) + B.desc(lv), rar: RAR_BUILD, gl: B.gl, color: B.c, bd: { id, up: false } });
+      else if (lv < max) out.push({ id: 'b^' + id, name: nm + '升级', desc: B.desc(lv + 1), rar: RAR_BUILD, gl: B.gl, color: B.c, bd: { id, up: true, L: { cur: lv, max, txt: `Lv${lv} → ${lv + 1}` } } });
       continue;
     }
     const B = BUILDS[id], n = p.sites.filter(o => o.b === id).length, lv = blv[id] || 1, max = buildMax(id);
@@ -2615,9 +2632,9 @@ function placeBuild(p, bd) {
   }
   if (isRing(bd.id)) {
     const rings = p.rings || (p.rings = {}), B = BUILDS[bd.id];
-    if (bd.up) { blv[bd.id] = lv + 1; const r = rings[bd.id]; if (r) { r.lv = lv + 1; ringPos(r); ringFx(p, r, `${B.name}环 Lv${lv + 1}`); } return; }
+    if (bd.up) { blv[bd.id] = lv + 1; const r = rings[bd.id]; if (r) { r.lv = lv + 1; ringPos(r); ringFx(p, r, `${B.name}${r.ground ? '' : '环'} Lv${lv + 1}`); } return; }
     if (rings[bd.id]) return;
-    const r = rings[bd.id] = ringMake(p, bd.id, lv); ringFx(p, r, B.name + '环 建成'); return;
+    const r = rings[bd.id] = ringMake(p, bd.id, lv); ringFx(p, r, B.name + (r.ground ? '' : '环') + ' 建成'); return;
   }
   if (bd.up) { blv[bd.id] = lv + 1; for (const o of p.sites) if (o.b === bd.id) { const k = o.max ? o.hp / o.max : 1; o.lv = lv + 1; o.max = buildHp(bd.id, lv + 1); o.hp = o.max * k; padFx(p, o); } return; }
   const o = pickPad(p); if (!o) return;
@@ -3730,6 +3747,22 @@ function drawChestPickup(p) {
   if (!bsDraw('chest')) { ctx.fillStyle = '#e8c15a'; roundRect(-20, -15, 40, 30, 6); ctx.fill(); }
   ctx.restore();
 }
+// 宝箱开出的一张卡：和升级选卡同一个卡框（cardFrame），没有等级格；d 为空 = 没有强化可给，改给星晶
+function chestCard(d, x, y, w, h, done) {
+  const rar = d ? d.rar : 2, rc = RAR[rar].c, k = w / 1076, cx = x + w / 2, iw = w - 280 * k;
+  ctx.save(); ctx.globalAlpha = done ? 1 : .8;
+  ctx.fillStyle = 'rgba(4,14,32,.96)'; roundRect(x + 4, y + 6, w - 8, h - 10, 10); ctx.fill();
+  const fr = TITLE_IMG.card && tintFrame('card', done ? CARD_TINT[rar] : 'off');
+  if (fr) cardFrame(fr, x, y, w, h); else { ctx.strokeStyle = done ? rc : 'rgba(255,255,255,.55)'; ctx.lineWidth = 2; roundRect(x, y, w, h, 10); ctx.stroke(); }
+  if (done) { ctx.save(); ctx.translate(x + 534 * k, y + 160 * k); ctx.fillStyle = rc; ctx.shadowColor = rc; ctx.shadowBlur = 8; ctx.beginPath(); for (let q = 0; q < 6; q++) { const a = q / 6 * TAU; ctx.lineTo(Math.cos(a) * 75 * k, Math.sin(a) * 75 * k); } ctx.closePath(); ctx.fill(); ctx.restore(); }
+  const icy = y + h * .27, col = d && d.color ? `rgb(${d.color})` : rc;
+  if (d) drawGlyph(glyphName(d), cx, icy, h > 200 ? 42 : 34, col); else gem(cx, icy, 14);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const nm = d ? d.name : `星晶 +${CHEST_CR}`; let fs = 16; do { ctx.font = `900 ${fs}px ${FONT}`; } while (ctx.measureText(nm).width > iw && --fs > 11);
+  ctx.fillStyle = '#fff'; ctx.fillText(nm, cx, y + h * .46);
+  if (d) { ctx.font = `bold 11px ${FONT}`; ctx.fillStyle = rc; ctx.fillText(RAR[d.rar].n, cx, y + h * .54); ctx.font = `12px ${FONT}`; ctx.fillStyle = '#cfe6f5'; cardWrap(d.desc, cx, y + h * .63, iw, 16); }
+  ctx.restore();
+}
 function drawChestUI() {
   const c = chest; if (!c) return; const t = time - c.t0, cy = 150, open = t >= .9, once = (k, fn) => { if (!c.ev[k]) { c.ev[k] = 1; if (!c.skip) fn(); } };
   ctx.fillStyle = 'rgba(0,8,22,.84)'; ctx.fillRect(0, 0, W, H);
@@ -3760,25 +3793,19 @@ function drawChestUI() {
     ctx.shadowColor = '#ffb020'; ctx.shadowBlur = 16; ctx.font = `900 ${shown === 5 ? 34 : shown === 3 ? 28 : 22}px ${FONT}`; ctx.fillStyle = shown === 5 ? '#fff2b0' : '#ffd780';
     ctx.fillText(shown === 5 ? '大奖 ×5' : '×' + shown, 0, 0); ctx.shadowBlur = 0; ctx.restore();
   }
-  // 格子：滚动时图标飞快地换、越来越慢，停下时弹一下并亮出结果
-  const rh = 64, y0 = 284;
+  // 格子（2026-12-13 改成和升级选卡一样的竖卡）：滚动时卡框是灰的、图标飞快地换、越来越慢，停下时弹一下、按稀有度换色并亮出结果
+  const two = c.n > 3, ch = two ? 184 : 236, gap = 8, cw = Math.min(124, (W - 24 - gap * 2) / 3);
   for (let i = 0; i < c.n; i++) {
     const [a, b] = CHEST_ROLL[i]; if (t < a) continue;
-    const y = y0 + i * (rh + 8), x = 24, w = W - 48, done = t >= b, u = done ? c.items[i] : null;
+    const row = two && i >= 3 ? 1 : 0, inRow = two ? (row ? c.n - 3 : 3) : c.n, col = row ? i - 3 : i;
+    const x = W / 2 - (inRow * cw + (inRow - 1) * gap) / 2 + col * (cw + gap), y = 284 + row * (ch + 10), done = t >= b, u = done ? c.items[i] : null;
     let d = u;
     if (!done) { const q = (t - a) / (b - a), idx = Math.floor(22 * (1 - (1 - q) * (1 - q))); d = c.pool[(idx + i * 5) % c.pool.length]; if (c.idx[i] !== idx) { c.idx[i] = idx; if (!c.skip) tone(1100 + (idx % 3) * 90, .025, 'square', .012); } }
     else once('stop' + i, () => tone(1320 + i * 120, .16, 'triangle', .07));
-    const hop = done ? 1 + .1 * Math.max(0, 1 - (t - b) / .2) : 1, rc = d ? RAR[d.rar].c : '#7ff0ff', col = d && d.color ? `rgb(${d.color})` : rc;
-    ctx.save(); ctx.translate(W / 2, y + rh / 2); ctx.scale(hop, hop); ctx.translate(-W / 2, -y - rh / 2);
-    ctx.fillStyle = 'rgba(10,26,48,.96)'; roundRect(x, y, w, rh, 10); ctx.fill();
-    ctx.strokeStyle = done ? rc : 'rgba(255,255,255,.55)'; ctx.lineWidth = done ? 2.2 : 1.4; ctx.stroke();
-    ctx.globalAlpha = done ? 1 : .75;
-    ctx.fillStyle = 'rgba(0,0,0,.4)'; ctx.beginPath(); ctx.arc(x + 40, y + rh / 2, 23, 0, TAU); ctx.fill();
-    if (d) drawGlyph(glyphName(d), x + 40, y + rh / 2, 28, col); else gem(x + 40, y + rh / 2, 13);
-    ctx.textAlign = 'left'; ctx.font = `bold 17px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText(d ? d.name : `星晶 +${CHEST_CR}`, x + 76, y + (d ? 23 : rh / 2));
-    if (d) { ctx.font = `12px ${FONT}`; ctx.fillStyle = '#b9d6ea'; ctx.fillText(d.desc, x + 76, y + 45); }
-    ctx.globalAlpha = 1; ctx.textAlign = 'center';
-    if (done && t - b < .35) { ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = `rgba(255,240,190,${.5 * (1 - (t - b) / .35)})`; roundRect(x, y, w, rh, 10); ctx.fill(); ctx.globalCompositeOperation = 'source-over'; }
+    const hop = done ? 1 + .1 * Math.max(0, 1 - (t - b) / .2) : 1;
+    ctx.save(); ctx.translate(x + cw / 2, y + ch / 2); ctx.scale(hop, hop); ctx.translate(-x - cw / 2, -y - ch / 2);
+    chestCard(d, x, y, cw, ch, done);
+    if (done && t - b < .35) { ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = `rgba(255,240,190,${.5 * (1 - (t - b) / .35)})`; roundRect(x + 4, y + 6, cw - 8, ch - 10, 10); ctx.fill(); ctx.globalCompositeOperation = 'source-over'; }
     ctx.restore();
   }
   if (t >= chestEnd(c)) { ctx.font = `bold 14px ${FONT}`; ctx.fillStyle = `rgba(190,235,255,${.6 + .4 * Math.sin(time * 5)})`; ctx.fillText('点击继续', W / 2, H - 34); }
@@ -10266,7 +10293,7 @@ function drawChoice() {
   ctx.shadowBlur = 0;
   ctx.font = `14px ${FONT}`; ctx.fillStyle = '#9fe2ff';
   const tp = bld ? planetTarget() : null;
-  if (bld) ctx.fillText(tp ? `建筑 ${tp.sites.filter(o => o.b && !o.hub).length} / ${tp.sites.length - 1} 座 · 同类建筑一起升级` : '', W / 2, 184);
+  if (bld) ctx.fillText(tp ? `已建 ${Object.keys(tp.rings || {}).length + (tp.aegis ? 1 : 0)} / ${BUILD_PICK.length} 种 · 每种建一次，之后只升级` : '', W / 2, 184);
   else ctx.fillText(evo ? `${WEAPONS[player.weapon].name} 已达 LV3，进化方向不可更改` : `机师等级 Lv.${player.plevel}` + (SURV ? `   装备栏 ${upKinds(player)}/${UP_KINDS}` : '') + (choiceQueue.length > 1 ? `   (待选 ${choiceQueue.length})` : ''), W / 2, evo ? 152 : 182);
   cardRects = [];
   // 2026-12-12 选卡页改版：三张竖卡并排（SpriteCook 卡框，按稀有度换色），大图标在上，套装提示收进卡内底部
