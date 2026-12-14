@@ -1238,6 +1238,52 @@ function startSurvival() {
   floatText(W / 2, SURV_Y - 130, runTier ? `生存模式 · 难度 ${runTier + 1}` : '生存模式', 20, '#9fe8ff', 2.2);
   floatText(W / 2, SURV_Y - 100, '前方有星球', 14, '#ffd28a', 2.6);
   if (!DEMO && !save.tut) tipOpen();   // 第一次开局：先看一眼操作提示
+  else if (!DEMO) enterStart();
+}
+// ---------- 出击动画（2026-12-14）----------
+// 主界面点「出击」：战机往前冲出屏幕，进太空站（机库）落位；机库点「出击」/ 重新出击：开局时战机从屏幕下方飞进来。各约 1 秒，点一下跳过
+let tranFx = null, enterFx = null;   // tranFx { k: 'out' 冲出主界面 | 'in' 落进机库, t }；enterFx { t } 开局飞入
+const TRAN_OUT = .55, TRAN_IN = .45, ENTER_T = .9;
+const easeOut3 = u => 1 - Math.pow(1 - clamp(u, 0, 1), 3);
+function sfxLaunch() { tone(180, .5, 'sawtooth', .035, 2.4); noise(.45, .06, 900); }
+function goStation() { if (tranFx) return; sysOpen = false; tranFx = { k: 'out', t: 0 }; sfxLaunch(); }
+function tranSkip() { if (!tranFx) return; if (tranFx.k === 'out') { state = 'hangar'; hangarPick = null; } tranFx = null; }
+function tranStep(dt) {
+  tranFx.t += dt;
+  if (tranFx.k === 'out' && tranFx.t >= TRAN_OUT) { state = 'hangar'; hangarPick = null; tranFx = { k: 'in', t: 0 }; }
+  else if (tranFx.k === 'in' && tranFx.t >= TRAN_IN) tranFx = null;
+}
+function enterStart() { if (state !== 'play' || !SURV) return; state = 'enter'; enterFx = { t: 0 }; sfxLaunch(); }
+function enterEnd() { enterFx = null; if (state === 'enter') { state = 'play'; last = performance.now(); } }
+const enterOY = () => enterFx ? (1 - easeOut3(enterFx.t / ENTER_T)) * (H - SURV_Y + 140) : 0;
+// 速度线：柔光竖条往下流（战机往上冲）
+function speedStreaks(a) {
+  if (a <= 0) return;
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < 28; i++) {
+    const sx = (i * 97.3 + 13) % W, ph = (i * .37 + time * (2.2 + (i % 5) * .45)) % 1, L = 40 + (i % 4) * 34, sy = ph * (H + 2 * L) - L;
+    const g = ctx.createLinearGradient(0, sy - L, 0, sy + L); g.addColorStop(0, 'rgba(140,210,255,0)'); g.addColorStop(.5, `rgba(185,230,255,${.4 * a})`); g.addColorStop(1, 'rgba(140,210,255,0)');
+    ctx.fillStyle = g; ctx.fillRect(sx - 1.2, sy - L, 2.4, L * 2);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+}
+function boostShip(x, y, s, k) {   // 冲刺中的战机：机尾一团加大的尾焰光
+  const sk = SKINS[curSkin];
+  ctx.globalCompositeOperation = 'lighter'; drawGlow(x, y + 46 * s, (40 + 40 * k) * s, sk.flame, .55 + .35 * k); drawGlow(x, y + 30 * s, 22 * s, sk.flame2, .6); ctx.globalCompositeOperation = 'source-over';
+  drawPlayerShip(x, y, 0, s, time, curSkin, true, 5, null, GEAR[save.load.main] && GEAR[save.load.main].id);
+}
+function drawLaunchOut() {
+  const u = tranFx.t / TRAN_OUT;
+  ctx.fillStyle = `rgba(2,8,18,${Math.min(.9, u * 3.5)})`; ctx.fillRect(0, 0, W, H);
+  speedStreaks(Math.min(1, u * 2.5));
+  const y0 = DEMO_Y - HIT_OY * DEMO_Z, run = Math.max(0, (u - .1) / .72), back = u < .1 ? Math.sin(u / .1 * Math.PI) * 10 : 0;
+  boostShip(W / 2, y0 + back - Math.pow(run, 1.7) * (y0 + 240), DEMO_Z, Math.min(1, run));
+}
+function drawHangarArrive(cx, cy) {   // 进机库：战机接着往上冲，从屏幕下方减速滑到展示位，界面从暗处亮起
+  const u = tranFx.t / TRAN_IN, e = easeOut3(u);
+  ctx.fillStyle = `rgba(2,8,18,${.9 * (1 - e)})`; ctx.fillRect(0, 0, W, H);
+  speedStreaks(1 - u * 1.4);
+  boostShip(cx, cy + (1 - e) * (H - cy + 140), 1.4, 1 - e);
 }
 // ---------- 首次开局的操作提示（2026-11-26）：第一次进生存模式时叠在画面上，点一下 / 按任意键开始，之后不再出现（save.tut）----------
 let tipT0 = 0;
@@ -3929,12 +3975,14 @@ const uiSig = () => [state, sysOpen, sysMusic, hangarPick, gachaPool, !!gachaRes
 addEventListener('keydown', e => { const g0 = uiSig(), n0 = sndN; onKey(e); if (sndN === n0 && uiSig() !== g0) sfxTap(); });
 function onKey(e) {
   keys[e.code] = true; initAudio(); touchUI = false;
+  if (tranFx) { if (['Enter', 'Space', 'Escape'].includes(e.code)) tranSkip(); return; }
+  if (state === 'enter') { if (['Enter', 'Space', 'Escape'].includes(e.code)) enterEnd(); return; }
   if (state === 'tip') { tipClose(); return; }
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
   if (state === 'codex') { if (e.code === 'Escape' || e.code === 'KeyL' || e.code === 'Enter') state = 'title'; if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') codexPage = (codexPage + (e.code === 'ArrowLeft' ? CODEX.length - 1 : 1)) % CODEX.length; return; }
   if (state === 'title' && sysOpen) { if (e.code === 'Escape') sysOpen = false; else if (e.code === 'KeyL') { sysOpen = false; state = 'codex'; } else if (e.code === 'KeyM') { sysMusic = !sysMusic; tone(sysMusic ? 760 : 520, .06, 'triangle', .05); } return; }   // M：显示 / 收起隐藏的音乐试听
   if (state === 'title' && e.code === 'KeyL') { state = 'codex'; return; }
-  if (state === 'title' && e.code === 'KeyV') { startSurvival(); return; }
+  if (state === 'title' && (e.code === 'KeyV' || e.code === 'KeyH')) { goStation(); return; }
   if (STAGE_MODE_ON && state === 'title' && e.code === 'KeyX') { startGame(); return; }
   // （星球玩法已并入生存模式）
   if (state === 'hangar') { if (hangarPick) { if (e.code === 'Escape') hangarPick = null; return; } if (e.code === 'Escape' || e.code === 'KeyH') state = 'title'; if (e.code === 'ArrowLeft') hangarAct('fprev'); if (e.code === 'ArrowRight') hangarAct('fnext'); if (e.code === 'KeyJ') state = 'gacha'; if (e.code === 'Enter') startDefault(); return; }
@@ -3962,7 +4010,7 @@ function onKey(e) {
     if (e.code === 'Digit3' || e.code === 'Numpad3') pickChoice(2);
     if (e.code === 'KeyR') reroll();
   }
-  if (e.code === 'Enter' && state === 'title') startDefault();
+  if (e.code === 'Enter' && state === 'title') goStation();
   else if (e.code === 'Enter' && state === 'over') restartRun();
   if (state === 'title' && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) cycleSkin(e.code === 'ArrowLeft' ? -1 : 1);
 }
@@ -3980,6 +4028,8 @@ function toLocal(e) { const r = cv.getBoundingClientRect(); return { x: (e.clien
 cv.addEventListener('pointerdown', e => {
   initAudio(); if (e.pointerType !== 'mouse') touchUI = true;
   const p = toLocal(e);
+  if (tranFx) { tranSkip(); return; }
+  if (state === 'enter') { enterEnd(); return; }
   if (state === 'tip') { tipClose(); return; }
   if (UI_COL.has(state)) p.x -= uiOff();   // 这些界面画在中间那条栏里
   // GM 面板只用 G 键呼出（右下角按钮已去掉）
@@ -6661,7 +6711,7 @@ const POOLS = {
   f: { name: '星穹补给', rates: [0, 0, 0], items: () => [...Object.keys(FIGHTER_G).filter(id => FIGHTER_G[id] === FG).map(id => ({ kind: 'f', id, g: FG })), ...Object.values(GEAR).map(d => ({ kind: 'e', id: d.key, g: 0 }))] },
 };
 const PITY = 50, PULL_COST = 100, TEN_COST = 900, STAGE_REWARD = 100;   // 2026-11-21 星晶产出整体下调约 35%
-const IN_RUN = { play: 1, paused: 1, choose: 1, chest: 1, over: 1, tip: 1 };
+const IN_RUN = { play: 1, paused: 1, choose: 1, chest: 1, over: 1, tip: 1, enter: 1 };
 const SAVE_KEY = 'starFighterSave';
 function freshSave() { return { crystals: 0, freeTen: 1, fighters: { silver: 1 }, gear: { 'w:vulcan': 1 }, load: { fighter: 'silver', main: 'w:vulcan', wing: null }, pity: { f: 0, e: 0 }, mat: [0, 0, 0], bp: {}, planets: [] }; }   // 新玩家：0 星晶 + 一张免费十连券（2026-11-22）
 let save = (() => { try { const s = JSON.parse(localStorage.getItem(SAVE_KEY)); if (s && s.fighters && s.gear && s.load && s.pity) return s; } catch (e) { } return freshSave(); })();
@@ -7248,7 +7298,7 @@ function drawHangar() {
   ctx.save(); ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(110,210,255,.45)'; ctx.lineWidth = 1.2;
   for (const f of frames) { const ex = f.x < cx ? f.x + fw : f.x, ey = f.y + fh / 2; ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo((ex + f.ax) / 2, ey); ctx.lineTo(f.ax, f.ay); ctx.stroke(); }
   ctx.restore();
-  drawPlayerShip(cx, cy + Math.sin(time * 2) * 4, 0, 1.4, time, id, true, 5, null, GEAR[save.load.main].id);
+  if (!tranFx) drawPlayerShip(cx, cy + Math.sin(time * 2) * 4, 0, 1.4, time, id, true, 5, null, GEAR[save.load.main].id);
   for (const f of frames) { ctx.fillStyle = '#7fdcff'; ctx.beginPath(); ctx.arc(f.ax, f.ay, 3, 0, TAU); ctx.fill(); }
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   for (const f of frames) {
@@ -7297,6 +7347,7 @@ function drawHangar() {
   uiBtn(10, H - 58, 78, 40, '返回', 'back', { tint: 'steel' });
   uiBtn(96, H - 58, 92, 40, '抽卡 [J]', 'gacha');
   uiBtn(196, H - 58, 150, 40, '出击 [Enter]', 'go', { tint: 'green', fill: 'rgba(30,110,170,.9)', stroke: '#9fe8ff', fs: 15 });
+  if (tranFx) drawHangarArrive(cx, cy);
   if (hangarPick) drawPicker(hangarPick);
 }
 function drawPicker(slot) {
@@ -7654,7 +7705,7 @@ function titleAct(a) {
   else if (a === 'fprev' || a === 'fnext') cycleSkin(a === 'fnext' ? 1 : -1);
   else if (a === 'home') state = 'title';
   else if (a === 'restart') restartRun();
-  else if (a === 'surv') startSurvival();
+  else if (a === 'surv') goStation();
   else if (a === 'starmap') smOpen();
   // （星球玩法已并入生存模式）
 }
@@ -10119,7 +10170,7 @@ function drawWorld(demo) {
     if (w.a) { ctx.save(); ctx.translate(w.x, w.y); ctx.rotate(w.a); WING_ART.draw(ctx, wt, 0, 0, .72, time, wc); ctx.restore(); }
     else WING_ART.draw(ctx, wt, w.x, w.y, .72, time, wc);
   }
-  if (!player.dead && !(player.inv > 0 && Math.floor(time * 20) % 2 === 0 && phase !== 'intro' && ramK() <= 0 && !spinFx()) && !ultFx.some(q => q.hideShip)) {   // 无敌时机体闪烁；撞锤冲锋期间不闪（要看得清自己在哪）；次元斩化刃时机体不画
+  if (!player.dead && !(demo && tranFx) && !(player.inv > 0 && Math.floor(time * 20) % 2 === 0 && phase !== 'intro' && ramK() <= 0 && !spinFx()) && !ultFx.some(q => q.hideShip)) {   // 无敌时机体闪烁；撞锤冲锋期间不闪（要看得清自己在哪）；次元斩化刃时机体不画
     ctx.save(); survShipXf(); drawPlayerShip(player.x, player.y, player.bank, 1 + .5 * ramK()); ctx.restore();   // 撞锤冲锋时机体放大到 1.5 倍
     if (P.s.shield > 0) {
       ctx.globalCompositeOperation = 'lighter';
@@ -10234,6 +10285,7 @@ function render() {
   if (state === 'title') {
     if (demoOn()) { ctx.save(); const cam = spinFx(), camX = cam ? cam.hx : player.x, camY = cam ? cam.hy : player.y; ctx.translate(W / 2, DEMO_Y); ctx.scale(DEMO_Z, DEMO_Z); ctx.translate(-camX, -(camY + HIT_OY)); drawWorld(true); ctx.restore(); }   // 赤焰必杀绕圈时镜头停在原位
     ctx.restore();
+    if (tranFx) { uiRects = []; drawLaunchOut(); return; }
     if (demoOn()) { drawUltOver(); drawDemoShade(); drawUltCut(); }
     drawTitle(); return;
   }
@@ -10242,8 +10294,12 @@ function render() {
   if (state === 'starmap') { ctx.restore(); drawStarMap(); return; }
   if (state === 'gacha') { ctx.restore(); uiCol(drawGacha, 'rgba(2,8,18,.8)'); return; }
 
+  const eoy = enterOY();
+  if (eoy) { player.y += eoy; for (const w of player.wing) w.y += eoy; }
   drawWorld(false);
+  if (eoy) { player.y -= eoy; for (const w of player.wing) w.y -= eoy; const k = 1 - easeOut3(enterFx.t / ENTER_T); ctx.globalCompositeOperation = 'lighter'; drawGlow(player.x, player.y + eoy + HIT_OY + 46, 40 + 50 * k, SKINS[curSkin].flame, .4 + .5 * k); ctx.globalCompositeOperation = 'source-over'; }
   ctx.restore();
+  if (enterFx) speedStreaks(1 - enterFx.t / ENTER_T);
   drawUltOver();
 
   if (state !== 'over') {
@@ -10912,14 +10968,14 @@ function drawTitle() {
     ctx.globalCompositeOperation = 'lighter'; drawGlow(W / 2, by + bh / 2, bw * .9, '70,170,255', .2 + .1 * pu); ctx.globalCompositeOperation = 'source-over';
     const pk = pressBegin('surv', bx, by, bw, bh);
     frameImg(TITLE_IMG.bmain, bx, by, bw, bh, .14);
-    titleText('生存模式', W / 2 - (touchUI ? 0 : 8), by + bh / 2 + 1, 26, '#ffffff', 'rgba(110,210,255,.95)');
-    if (!touchUI) { ctx.font = `bold 11px ${FONT}`; ctx.fillStyle = 'rgba(160,225,255,.8)'; ctx.textAlign = 'left'; ctx.fillText('[V]', W / 2 + 58, by + bh / 2 + 2); ctx.textAlign = 'center'; }
+    titleText('出击', W / 2 - (touchUI ? 0 : 14), by + bh / 2 + 1, 26, '#ffffff', 'rgba(110,210,255,.95)');
+    if (!touchUI) { ctx.font = `bold 11px ${FONT}`; ctx.fillStyle = 'rgba(160,225,255,.8)'; ctx.textAlign = 'left'; ctx.fillText('[V]', W / 2 + 22, by + bh / 2 + 2); ctx.textAlign = 'center'; }
     if (pk) pressLit(pk, () => frameImg(TITLE_IMG.bmain, bx, by, bw, bh, .14)); pressEnd(pk);
-  } else uiBtn(W / 2 - 130, 572, 260, 52, '生存模式 [V]', 'surv', { fill: 'rgba(15,95,75,.92)', stroke: '#8fffd0', fs: 18 });
+  } else uiBtn(W / 2 - 130, 572, 260, 52, '出击 [V]', 'surv', { fill: 'rgba(15,95,75,.92)', stroke: '#8fffd0', fs: 18 });
   const sy = TITLE_IMG.bside ? 252 : 196;   // 新按钮在 Logo 下面开始排，避开 Logo 两侧的翅膀
   sideBtn(10, TITLE_IMG.bside ? sy + 44 : 236, 'gem', '抽卡', 'J', 'gacha', '255,200,110');
-  sideBtn(W - (TITLE_IMG.bside ? 80 : 74), sy, 'squad', '机库', 'H', 'hangar', '120,210,255');
-  sideBtn(W - (TITLE_IMG.bside ? 80 : 74), sy + 88, 'planet', '星图', 'S', 'starmap', '150,180,255');
+  // 2026-12-14：机库按钮去掉，换装合并进「出击」（先进太空站）
+  sideBtn(W - (TITLE_IMG.bside ? 80 : 74), TITLE_IMG.bside ? sy + 44 : 236, 'planet', '星图', 'S', 'starmap', '150,180,255');
   if (STAGE_MODE_ON) sideBtn(W - 74, 368, 'sword', '闯关', 'X', 'normal', '255,150,120');
   if (sysOpen) drawSysMenu();
 }
@@ -11073,8 +11129,10 @@ let last = performance.now();
 function frame(now) {
   const dt = clamp((now - last) / 1000, 0, .033); last = now;
   if (state === 'play') stepWorld(dt, gm.speed);
+  else if (state === 'enter') { time += dt; bgUpdate(dt * 4); enterFx.t += dt; if (enterFx.t >= ENTER_T) enterEnd(); }
+  else if (state === 'title' && tranFx) { time += dt; bgUpdate(dt * 6); tranStep(dt); }
   else if (state === 'title') { if (!DEMO || !demo || demo.key !== demoKey()) startDemo(); demoStep(dt); gachaT += dt; if (gachaMsgT > 0) gachaMsgT -= dt; }
-  else if (state === 'starmap' || state === 'codex' || state === 'hangar' || state === 'gacha') { time += dt; bgUpdate(dt); if (gachaShow) gachaShow.t += dt; else gachaT += dt; if (gachaMsgT > 0) gachaMsgT -= dt; }
+  else if (state === 'starmap' || state === 'codex' || state === 'hangar' || state === 'gacha') { time += dt; if (tranFx) tranStep(dt); bgUpdate(dt); if (gachaShow) gachaShow.t += dt; else gachaT += dt; if (gachaMsgT > 0) gachaMsgT -= dt; }
   else if (state === 'choose' || state === 'build' || state === 'chest' || state === 'tip') time += dt;
   else if (state === 'over') { time += dt; phaseT += dt; bgUpdate(dt * .5); updateParts(dt); }
   bgmUpdate();
