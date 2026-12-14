@@ -5476,14 +5476,16 @@ function drawUltOver() { for (const f of ultFx) if (f.over) f.over(); ctx.global
 const ULT_FX = {
   // 银翼 · 极光万针：分三波从两侧翼尖射出追踪光针，每个目标每波一根
   silver(P, d, c) {
+    const NEEDLE_WAVES = 5;
     const f = { t: 0, dur: 1.75, ns: [], wave: 0, hold: true };
     f.upd = dt => {
-      while (f.wave < 3 && f.t >= f.wave * .2) {
+      // 2026-12-14：针数约 3 倍（5 波，每个目标每波 2 根，空余的针照样飞出去），单根伤害 d/10，每个目标吃到的总伤害和原来（3 波 × d/3）一样
+      while (f.wave < NEEDLE_WAVES && f.t >= f.wave * .12) {
         f.wave++;
-        const tg = ultTargets(60).sort(() => Math.random() - .5).slice(0, 26), g = ShipA.geo(LOOK, P.lv), nv = g ? g.nav : [30, 10], n = Math.max(14, tg.length);
+        const tg = ultTargets(60).sort(() => Math.random() - .5).slice(0, 26), g = ShipA.geo(LOOK, P.lv), nv = g ? g.nav : [30, 10], n = Math.max(44, tg.length * 2);
         for (let i = 0; i < n; i++) {
           const s = i % 2 ? 1 : -1, o = shipPt(s * nv[0], nv[1]), a = (SURV ? P.ang || 0 : 0) - Math.PI / 2 + s * rnd(.5, 2.2), sp = rnd(280, 460);
-          f.ns.push({ x: o.x, y: o.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, tg: tg[i] || null, life: 1.25, tr: [], done: false });
+          f.ns.push({ x: o.x, y: o.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, tg: i < tg.length * 2 ? tg[i % tg.length] : null, life: 1.25, tr: [], done: false });
         }
         tone(1700 + f.wave * 220, .12, 'triangle', .04); noise(.12, .06, 4200);
       }
@@ -5497,7 +5499,7 @@ const ULT_FX = {
         n.vx += (dx / dl * want - n.vx) * k; n.vy += (dy / dl * want - n.vy) * k;
         n.tr.push(n.x, n.y); if (n.tr.length > 14) n.tr.splice(0, 2);
         n.x += n.vx * dt; n.y += n.vy * dt;
-        if (al && dl < 16 + (n.tg.r || 0) * .5) { n.done = true; ultHit(n.tg, d / 3, c); fxPart('flare', n.x, n.y, 44, .22, { c, g0: .3, g1: 1 }); }
+        if (al && dl < 16 + (n.tg.r || 0) * .5) { n.done = true; ultHit(n.tg, d / (NEEDLE_WAVES * 2), c); fxPart('flare', n.x, n.y, 44, .22, { c, g0: .3, g1: 1 }); }
         else if (n.life <= 0 || (!al && !onScr(n.x, n.y, 80))) n.done = true;
       }
     };
