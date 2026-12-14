@@ -4155,7 +4155,8 @@ function updatePlayer(dt) {
 
   // 自动射击
   const S = P.s, eff = Math.min(6, P.lv + (overdrive > 0 ? 1 : 0)), rate = S.rateMul * (overdrive > 0 ? 1.5 : 1) * (SURV ? survRateK() : 1);
-  const hold = phase === 'storm';
+  const hold = phase === 'storm' || ultFx.some(q => q.hold) || (ultCut && ultCut.id === 'silver');   // 2026-12-14：银翼放必杀（极光万针，含切入画面）时本体停火
+  if (hold) P.beams = [];
   if (SURV) survAim(dt);
   // 生存模式：在"机头朝上"的坐标系里开火（闯关模式下直接执行）
   wingFollow(dt);
@@ -5475,7 +5476,7 @@ function drawUltOver() { for (const f of ultFx) if (f.over) f.over(); ctx.global
 const ULT_FX = {
   // 银翼 · 极光万针：分三波从两侧翼尖射出追踪光针，每个目标每波一根
   silver(P, d, c) {
-    const f = { t: 0, dur: 1.75, ns: [], wave: 0 };
+    const f = { t: 0, dur: 1.75, ns: [], wave: 0, hold: true };
     f.upd = dt => {
       while (f.wave < 3 && f.t >= f.wave * .2) {
         f.wave++;
