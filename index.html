@@ -1237,7 +1237,7 @@ function startSurvival() {
   addPlanet(-Math.PI / 2);
   // 两颗彗星：一颗在出发点左侧（开局就能看到彗尾），一颗在行星右侧的轨道圈外
   { const pl = planets[0], hx = player.x, hy = player.y + HIT_OY; addComet(hx - 250, hy - 120, 0); addComet(pl.x + Math.cos(-.2) * (pl.orbit + 120), pl.y + Math.sin(-.2) * (pl.orbit + 120), 1); }
-  floatText(W / 2, SURV_Y - 130, runTier ? `生存模式 · 难度 ${runTier + 1}` : '生存模式', 20, '#9fe8ff', 2.2);
+  floatText(W / 2, SURV_Y - 130, '出击' + (tg0 && tg0.sec >= 0 ? ' · ' + planetLabel(tg0.sec, tg0.slot) : '') + (runTier ? ` · 难度 ${runTier + 1}` : ''), 20, '#9fe8ff', 2.2);   // 2026-12-14：生存模式改名「出击」，开局显示目标星球
   floatText(W / 2, SURV_Y - 100, '前方有星球', 14, '#ffd28a', 2.6);
   if (!DEMO && !save.tut) tipOpen();   // 第一次开局：先看一眼操作提示
   else if (!DEMO) enterStart();
@@ -3350,7 +3350,7 @@ function drawStarMap() {
   const bw = (W - 30) / 2;
   uiBtn(12, H - 104, bw, 40, '记录 [R]', 'rec', { tint: 'gold', fill: 'rgba(70,60,20,.9)', stroke: '#ffd780' });
   uiBtn(18 + bw, H - 104, bw, 40, '返回 [Esc]', 'back', { tint: 'steel' });
-  uiBtn(12, H - 56, W - 24, 42, '出击 · 生存模式 [Enter]', 'surv', { tint: 'green', fill: 'rgba(15,95,75,.9)', stroke: '#8fffd0', fs: 15 });
+  uiBtn(12, H - 56, W - 24, 42, '出击 [Enter]', 'surv', { tint: 'green', fill: 'rgba(15,95,75,.9)', stroke: '#8fffd0', fs: 15 });
   if (smRec) drawRecords();
 }
 function smZoom(f) { smCam.z = Math.min(2.2, Math.max(.45, smCam.z * f)); }
