@@ -1536,7 +1536,6 @@ function survFrame(fn) {
     if (boss) { R(boss, 'x', 'y', s); for (const t of boss.turrets) V(t, 'dx', 'dy', s); }
     for (const bl of P.blades) { R(bl, 'x', 'y', s); for (const p of bl.trail) R(p, 0, 1, s); }
     if (P.decoy) R(P.decoy, 'x', 'y', s);
-    if (P.wall) { R(P.wall, 'x1', 'y1', s); R(P.wall, 'x2', 'y2', s); }
   };
   const n = { b: pBullets.length, p: parts.length, t: texts.length, k: pickups.length, w: wrecks.length, s: stains.length, h: holes.length, f: subFx.length, m: mines.length }, rail = P.rail, ms = P.mirror && P.mirror.st, mRail = ms && ms.rail, mFl = ms && ms.flameFx;
   turn(-sn);
@@ -1804,7 +1803,7 @@ function survUpdate(dt) {
   const live = SURV_TIERS.filter(t => survT >= t[0]), melee = live.flatMap(t => t[1]), ranged = live.flatMap(t => t[2]);
   const tier = ranged.length && Math.random() < (survDoom ? .5 : SURV_RANGED_SHARE) ? ranged : melee;   // 终结潮：远程占一半
   // 密度：开局每秒约 3 只，之后越刷越快、每群越大（场上最多 140 只）；波次间隙不刷，刷怪期间密一点补回来
-  if ((survWave.on || survDoom) && (survSpawnT -= dt) <= 0 && enemies.length < (survDoom ? 220 : 140)) {
+  if ((survWave.on || survDoom) && (survSpawnT -= dt) <= 0 && enemies.reduce((n, e) => n + !e.ice, 0) < (survDoom ? 220 : 140)) {
     // 占领星球之前怪少一些（间隔拉长 1.6 倍），打掉核心后恢复正常并开始反扑
     const tgt = planetTarget(), pre = PLANET && tgt && !tgt.def;
     survSpawnT = Math.max(.22, 1 - survT / 150) * .82 * (boss ? 2.5 : 1) * (pre ? 1.6 : 1) * (survDoom ? .3 : 1);   // 首领战期间小怪少一些；终结潮刷得快 3 倍多
@@ -5440,6 +5439,7 @@ function updateEnemies(dt) {
     const e = e0;
     if (e.para > 0) { e.para -= dt; if (e.hit > 0) e.hit -= dt; continue; }   // 被蜂岚寄生：行为由必杀接管（paraStep），不开火、不撞你
     if (e.hit > 0) e.hit -= dt;
+    if (e.ice) { iceStep(e, dt); continue; }   // 冰块：只漂（见 iceStep）
     // 电磁麻痹：移速与攻速降低
     let edt = dt;
     if (e.stun > 0) { e.stun -= dt; edt = 0; }
@@ -5617,6 +5617,42 @@ const ramOn = () => { const f = ramFx(); return !!f && f.t < RAM_T; };
 const ramK = () => { const f = ramFx(); return f ? clamp(Math.min(f.t / .25, (f.dur - f.t) / .25), 0, 1) : 0; };
 function ultTargets(m = 30) { return targets().filter(t => onScr(t.x, t.y, m)); }
 function ultHit(t, d, col) { if (t.kind === 'b') d = Math.min(d * 5, t.ref.maxHp * .08); applyHit(t, d, t.x, t.y, col, .25); }
+// ================= 冰块（2026-12-15 用户：霜蝎冻住的敌人变成冰块）=================
+// 普通敌人冻成冰块：不开火、不撞你、不追你，一直慢慢漂（漂远了照常清掉）；打碎它照常掉经验。
+// 冰块挡敌弹；漂着撞上别的敌人：对方掉 ICEB_HIT 倍必杀伤害，冰块也碎（里面的敌人死，掉经验）。
+// 血厚的（精英 / 冠军 / 大型敌机）不变冰块：封在冰里 ICEB_THICK_T 秒，到时自动碎开、只吃一次必杀伤害
+const ICEB_HIT = .5, ICEB_THICK_T = 3, ICEB_SIG_CD = 10, ICEB_C = '170,225,255';
+const iceThick = e => !!(e.elite || e.champ || (XP_GAIN[e.type] || 0) >= 6);
+function iceBlock(e) {
+  if (e.ice || e.hp <= 0) return;
+  const a = rnd(0, TAU), v = rnd(14, 34);
+  e.ice = { a: rnd(0, TAU), va: rnd(-.6, .6) }; e.vx = Math.cos(a) * v; e.vy = Math.sin(a) * v; e.pvx = e.pvy = 0;
+  e.stun = 0; e.frz = 0; e.raid = null; e.siege = null; e.charge = 0; e.lockT = undefined; e.lock = false; e.fireT = 99;
+  fxPart('flare', e.x, e.y, e.r * 3 + 20, .25, { c: ICEB_C, g0: .4, g1: 1 });
+}
+function iceStep(e, dt) {   // 冰块每帧：漂、挡敌弹、撞敌人（在屏幕外只漂）
+  e.x += e.vx * dt; e.y += e.vy * dt;
+  if (e.pvx || e.pvy) { e.x += e.pvx * dt; e.y += e.pvy * dt; const dr = Math.exp(-3.5 * dt); e.pvx *= dr; e.pvy *= dr; }
+  e.x0 = e.x; e.ice.a += e.ice.va * dt;
+  if (!enemyOnScr(e)) return;
+  const R = e.r + 6;
+  for (const b of eBullets) if (!b.dead && (b.x - e.x) ** 2 + (b.y - e.y) ** 2 < (R + (b.r || 5)) ** 2) { b.dead = true; hitSpark(b.x, b.y, ICEB_C); }
+  for (const o of enemies) {
+    if (o === e || o.ice || o.hp <= 0 || o.phased || o.para > 0) continue;
+    if ((o.x - e.x) ** 2 + (o.y - e.y) ** 2 > (e.r + o.r) ** 2) continue;
+    damageEnemy(o, ultDmg() * ICEB_HIT); damageEnemy(e, 1e9);
+    if (o.hp > 0) push(o, (o.x - e.x) * 4, (o.y - e.y) * 4);
+    tone(1700, .12, 'triangle', .04, -.6); break;
+  }
+}
+function iceShatter(e) { for (let i = 0; i < 9; i++) { const a = rnd(0, TAU), v = rnd(80, 260); addPart({ t: 'spark', x: e.x, y: e.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: .5, max: .5, c: '220,245,255' }); } fxPart('flare', e.x, e.y, e.r * 3 + 20, .3, { c: '220,245,255', g0: .5, g1: 1.1 }); }
+// 冰壳（冰块 / 封在冰里的厚血敌人共用）：插图冰壳叠在敌人身上
+function drawIceCase(e, a, al = 1) {
+  const cs = fxGet('uicecase', ICEB_C); ctx.globalCompositeOperation = 'lighter';
+  drawGlow(e.x, e.y, e.r * 2.2, '200,240,255', (cs ? .45 : .85) * al);
+  if (cs) { const s = e.r * 3.4 + 10; ctx.globalAlpha = .75 * al; ctx.save(); ctx.translate(e.x, e.y); ctx.rotate(a); ctx.drawImage(cs, -s / 2, -s / 2, s, s); ctx.restore(); ctx.globalAlpha = 1; }
+  ctx.globalCompositeOperation = 'source-over';
+}
 function ultVacuum() { for (const g of pickups) if ((g.k === 'X' || g.k === 'O') && onScr(g.x, g.y, 40)) g.pull = true; }   // 大招结束：屏幕上的经验晶体和矿石全部吸过来
 function updateUlt(dt) {
   if (ebFreeze > 0) ebFreeze -= dt;
@@ -5821,29 +5857,32 @@ const ULT_FX = {
     f.shift = (dx, dy) => { if (f.marks) for (const m of f.marks) { m.x += dx; m.y += dy; } };
     return f;
   },
-  // 霜蝎 · 绝对零度：冰从屏幕四周冻向中间，冻住屏幕上的敌人和敌弹，1.25 秒后一齐碎裂（冰的外观，颜色跟战机）
+  // 霜蝎 · 绝对零度：冰从屏幕四周冻向中间，冻住屏幕上的敌人和敌弹（冰的外观，颜色跟战机）
+  // 2026-12-15 用户：冻住的普通敌人变成冰块一直漂（见 iceBlock，不再碎裂、不吃必杀伤害）；
+  // 血厚的封在冰里 ICEB_THICK_T 秒后自动碎开、吃 1 倍必杀伤害；首领 / 炮台 / 星球据点照旧 1.25 秒时吃伤害
   frost(P, d, c) {
     // 2026-11-23：冰从屏幕四周往中间冻过来（原来是寒潮从机体往外扩，和赤焰、夜枭的开场一样都是一圈环）
-    const Rm = Math.hypot(W, H) / 2 + 20, FRZ_T = .45, f = { t: 0, dur: 2, r0: Rm, fz: [], broke: false };
+    const Rm = Math.hypot(W, H) / 2 + 20, FRZ_T = .45, f = { t: 0, dur: ICEB_THICK_T + .1, r0: Rm, fz: [], broke: false, thaw: false };
     const out = (x, y) => Math.hypot(x - W / 2, y - H / 2) > f.r0;   // 已经被合拢的霜雾盖住了
     f.upd = dt => {
       f.r0 = Rm * Math.max(0, 1 - f.t / FRZ_T);   // 中间那块没冻住的圆，0.45 秒缩到没有
       if (!f.broke) {
-        for (const t of ultTargets(40)) if (t.kind === 'e' && !t.ref.frz && out(t.x, t.y)) { t.ref.frz = 1; t.ref.stun = Math.max(t.ref.stun || 0, 1.3 - f.t); f.fz.push(t.ref); }
+        for (const t of ultTargets(40)) if (t.kind === 'e' && !t.ref.frz && !t.ref.ice && out(t.x, t.y)) {
+          if (iceThick(t.ref)) { t.ref.frz = 1; t.ref.stun = Math.max(t.ref.stun || 0, ICEB_THICK_T + .05 - f.t); f.fz.push(t.ref); } else iceBlock(t.ref);
+        }
         for (const b of eBullets) if (!b.dead && out(b.x, b.y)) { b.dead = true; addPart({ t: 'glow', x: b.x, y: b.y, vx: 0, vy: 0, life: .5, max: .5, size: 14, c }); }
       }
-      if (!f.broke && f.t >= 1.25) {
-        f.broke = true; shake = Math.max(shake, 16); flash = Math.max(flash, .25);
-        noise(.7, .25, 3600); tone(1800, .3, 'triangle', .05, -.7);
-        for (const t of ultTargets(40)) ultHit(t, d, c);
-        for (const e of f.fz) { e.frz = 0; for (let i = 0; i < 7; i++) { const a = rnd(0, TAU), v = rnd(80, 260); addPart({ t: 'spark', x: e.x, y: e.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: .5, max: .5, c: rgbMix(c, '255,255,255', .7) }); } fxPart('flare', e.x, e.y, e.r * 3 + 20, .3, { c: rgbMix(c, '255,255,255', .7), g0: .5, g1: 1.1 }); }
+      if (!f.broke && f.t >= 1.25) {   // 霜雾散开；首领 / 炮台 / 星球据点吃伤害
+        f.broke = true; shake = Math.max(shake, 10);
+        noise(.5, .2, 3600); tone(1800, .3, 'triangle', .05, -.7);
+        for (const t of ultTargets(40)) if (t.kind !== 'e') ultHit(t, d, c);
+      }
+      if (!f.thaw && f.t >= ICEB_THICK_T) {   // 封在冰里的厚血敌人：冰碎开，吃一次必杀伤害
+        f.thaw = true; if (f.fz.some(e => e.hp > 0)) { shake = Math.max(shake, 12); noise(.5, .2, 3000); tone(1500, .25, 'triangle', .05, -.7); }
+        for (const e of f.fz) { e.frz = 0; if (e.hp <= 0) continue; iceShatter(e); damageEnemy(e, d); }
       }
     };
-    f.drw = () => {
-      const cx = P.x, cy = P.y + HIT_OY;
-      ctx.globalCompositeOperation = 'lighter';
-      if (!f.broke) { const cs = fxGet('uicecase', c), ic = cs || fxGet('frost', c); for (const e of f.fz) { if (e.hp <= 0) continue; drawGlow(e.x, e.y, e.r * 2.2, rgbMix(c, '255,255,255', .45), cs ? .45 : .85); if (!cs) drawGlow(e.x, e.y, e.r * 1.1, rgbMix(c, '255,255,255', .85), .6); if (ic) { const s = cs ? e.r * 3.4 + 10 : e.r * 1.9 + 8; ctx.globalAlpha = cs ? .75 : .6; ctx.save(); ctx.translate(e.x, e.y); ctx.rotate(e.r); ctx.drawImage(ic, -s / 2, -s / 2, s, s); ctx.restore(); ctx.globalAlpha = 1; } } }
-    };
+    f.drw = () => { if (!f.thaw) for (const e of f.fz) if (e.hp > 0) drawIceCase(e, e.r, Math.min(1, (ICEB_THICK_T - f.t) * 4)); };
     f.over = () => {   // 霜雾从屏幕四周向中间合拢（中间的清晰圆越缩越小，边上一圈亮的霜线），合拢后退回成屏幕边缘的一圈霜
       const a = f.broke ? Math.max(0, 1 - (f.t - 1.25) / .6) : 1; if (a <= 0) return;
       const fc = rgbMix(c, '255,255,255', .6), hot = rgbMix(c, '255,255,255', .9), st0 = Math.min(W, H) * .35, st1 = Math.hypot(W, H) * .55;
@@ -6187,6 +6226,7 @@ function drawDemoShade() {   // 主界面压暗：上面的标题和下面的按
 function startOverdrive() { odAdd(100, true); }   // （超载已换成必杀技；保留这个名字给 GM 面板用）
 function killEnemy(e) {
   const d = ETYPES[e.type], P = player, S = P.s;
+  if (e.ice) iceShatter(e);
   // 黄金收割：每击毁 20 个敌人主武器伤害 +2%
   if (SKINS[curSkin].sig.id === 'harvest' && sigOn() && (P.hvN || 0) < 20 && (P.hvK = (P.hvK || 0) + 1) >= 20) { P.hvK = 0; P.hvN = (P.hvN || 0) + 1; floatText(P.x, P.y - 58, `主武器 +${Math.round(P.hvN * 2 * (P.sigK || 1))}%`, 13, '#ffd76a', .8); }
   if (e.treasure) treasureLoot(e);
@@ -6811,7 +6851,7 @@ const SKINS = {
   silver: { name: '银翼', weapon: 'vulcan', sig: { id: 'overclock', unlock: 3, name: '极光超频', desc: '每 12 秒主武器超频 4 秒，攻速 +60%' }, ramp: null, emis: '70,225,255', flame: '40,140,255', flame2: '90,220,255', core: '255,60,145', acc2: '#bff0ff' },
   crimson: { name: '赤焰', weapon: 'flame', sig: { id: 'blaze', unlock: 3, name: '炽燃', desc: '不被击中时主武器伤害每秒 +3%，最多 +45%，被击中清零' }, ramp: ['#1c0605', '#7a1610', '#c8382c', '#f07060'], emis: '255,200,60', flame: '255,100,30', flame2: '255,190,90', core: '50,235,255', acc2: '#fff0a8' },
   phantom: { name: '暗影', weapon: 'wave', sig: { id: 'decoy', unlock: 3, name: '影子诱饵', desc: '每 10 秒留下影子，附近敌人 3 秒内改打影子，影子消失时炸伤周围' }, ramp: ['#040407', '#1b1d2b', '#363a52', '#666c8c'], emis: '200,110,255', flame: '150,60,255', flame2: '210,140,255', core: '255,55,120', acc2: '#efd2ff' },
-  frost: { name: '霜蝎', weapon: 'thunder', hull: 'twin', sig: { id: 'icewall', unlock: 3, name: '冰霜壁垒', desc: '每 12 秒机体周围立起冰壁 5 秒，撞上的敌机被冻住 1 秒，敌弹被挡下' }, ramp: ['#03101a', '#0f3a56', '#2f86b8', '#a8e4ff'], emis: '160,240,255', flame: '90,200,255', flame2: '200,250,255', core: '255,80,120', acc2: '#d8f8ff' },
+  frost: { name: '霜蝎', weapon: 'thunder', hull: 'twin', sig: { id: 'icecube', unlock: 3, name: '冰封', desc: '每 10 秒把最近的敌人冻成冰块，冰块挡敌弹、撞伤敌人' }, ramp: ['#03101a', '#0f3a56', '#2f86b8', '#a8e4ff'], emis: '160,240,255', flame: '90,200,255', flame2: '200,250,255', core: '255,80,120', acc2: '#d8f8ff' },
   owl: { name: '夜枭', weapon: 'vulcan', hull: 'delta', sig: { id: 'reflect', unlock: 3, name: '相位反射', desc: '充能满后，贴身的敌弹被反弹回去打敌人' }, ramp: ['#070904', '#262e16', '#5a6a32', '#c8d498'], emis: '190,255,120', flame: '120,230,60', flame2: '210,255,150', core: '255,90,40', acc2: '#e8ffc0' },
   storm: { name: '苍雷', weapon: 'thunder', hull: 'fsw', sig: { id: 'blink', unlock: 3, name: '雷霆疾走', desc: '每次冲刺在路上落下三道雷，打伤附近的敌人' }, ramp: ['#03071a', '#122a6a', '#3a6ad8', '#dce6ff'], emis: '140,220,255', flame: '80,140,255', flame2: '180,220,255', core: '255,230,60', acc2: '#d8e8ff' },
   gold: { name: '黄金', weapon: 'wheel', sig: { id: 'harvest', unlock: 3, name: '黄金收割', desc: '每击毁 20 个敌人，主武器伤害 +2%，整局有效，最多 +40%' }, ramp: ['#1e1204', '#7a5212', '#c99a34', '#f4d680'], emis: '255,250,220', flame: '255,170,50', flame2: '255,230,150', core: '255,40,90', acc2: '#fff6c0' },
@@ -8898,7 +8938,6 @@ function sigStatus() {
   if (id === 'overclock') return P.sigOn > 0 ? { t: '超频中', on: true } : { t: pct };
   if (id === 'blaze') return { t: '+' + Math.round((P.blz || 0) * 100) + '%', on: !!P.blzMax };
   if (id === 'decoy') return P.decoy ? { t: '诱饵中', on: true } : { t: pct };
-  if (id === 'icewall') return P.wall ? { t: '冰壁中', on: true } : { t: pct };
   if (id === 'reflect') return (P.sigReady || 0) >= 1 ? { t: '就绪', on: true } : { t: pct };
   if (id === 'blink') return { t: `冲刺 ${P.dashN ?? DASH_N}`, on: (P.dashN ?? DASH_N) > 0 };
   if (id === 'harvest') return { t: '+' + Math.round((P.hvN || 0) * 2 * (P.sigK || 1)) + '%', on: (P.hvN || 0) >= 20 };
@@ -8913,10 +8952,9 @@ function sigMainRate() {
   if (id === 'deploy' && P.dep) return 1 + .2 * (P.sigK || 1);   // 架炮
   return 1;
 }
-const ICE_R = 70, ICE_HP = 40;   // 冰霜壁垒：冰壁半径、耐久（挡一只敌机或一发敌弹掉 1）
 function fireSig(dt, rate) {
   const P = player, S = P.s, sig = SKINS[curSkin].sig, K = P.sigK || 1;
-  if (!sigOn()) { P.sigReady = 0; P.sigOn = 0; P.blz = 0; P.decoy = null; P.wall = null; P.dep = false; P.depT = 0; P.mirror = null; P.queenT = 0; return; }
+  if (!sigOn()) { P.sigReady = 0; P.sigOn = 0; P.blz = 0; P.decoy = null; P.dep = false; P.depT = 0; P.mirror = null; P.queenT = 0; return; }
   if (sig.id === 'overclock') {
     // 极光超频：每 12 秒主武器超频 4 秒（攻速 +60% × 星级），见 sigMainRate
     if (P.sigOn > 0) { P.sigOn -= dt; P.sigReady = 1; if (P.sigOn <= 0) P.sigT = 12; }
@@ -8942,26 +8980,13 @@ function fireSig(dt, rate) {
       P.sigT = (P.sigT ?? 4) - dt; P.sigReady = 1 - Math.max(0, P.sigT) / 10;
       if (P.sigT <= 0) { P.decoy = { x: P.x, y: P.y, ang: SURV ? P.ang || 0 : 0, t: 0 }; tone(420, .15, 'triangle', .04, -.5); }
     }
-  } else if (sig.id === 'icewall') {
-    // 冰霜壁垒（2026-11-23 重做）：每 12 秒在机体周围立起一圈冰壁（半径 ICE_R，跟着战机走），持续 5 秒 × 星级。
-    // 近战敌机冲不进来：碰到冰壁就被推回墙外、冻住 1 秒；打到冰壁的敌弹也被挡下。每挡一次掉 1 点耐久，ICE_HP 点挡完就碎
-    if (P.wall) {
-      const w = P.wall, h = hitPt(), R = ICE_R * Math.min(1, .6 + w.t * 1.6); w.t += dt; P.sigReady = 0;
-      for (const e of enemies) {
-        if (e.hp <= 0 || e.phased || e.sucked) continue;
-        const dx = e.x - h.x, dy = e.y - h.y, d = Math.hypot(dx, dy) || 1;
-        if (d >= R + e.r * .6) continue;
-        const k = (R + e.r + 4) / d; e.x = h.x + dx * k; e.y = h.y + dy * k; e.x0 = e.x;
-        if (!(e.iceT > 0)) { e.iceT = 1; e.stun = Math.max(e.stun || 0, 1); w.hp--; hitSpark(h.x + dx / d * R, h.y + dy / d * R, '200,240,255'); }
-      }
-      for (const b of eBullets) if (!b.dead && Math.hypot(b.x - h.x, b.y - h.y) < R + 8) { b.dead = true; w.hp--; hitSpark(b.x, b.y, '200,240,255'); }
-      if (w.t >= w.life || w.hp <= 0) {
-        for (let k = 0; k < 22; k++) { const a = rnd(0, TAU), v = rnd(60, 220); addPart({ t: 'spark', x: h.x + Math.cos(a) * R, y: h.y + Math.sin(a) * R, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: .45, max: .45, c: '200,240,255' }); }
-        tone(1500, .2, 'triangle', .04, -1); P.wall = null; P.sigT = 12;
-      }
-    } else {
-      P.sigT = (P.sigT ?? 3) - dt; P.sigReady = 1 - Math.max(0, P.sigT) / 12;
-      if (P.sigT <= 0) { P.wall = { t: 0, life: 5 * K, hp: ICE_HP }; tone(700, .2, 'sine', .05, -.3); tone(1050, .25, 'triangle', .04, -.3, .06); }
+  } else if (sig.id === 'icecube') {
+    // 冰封（2026-12-15，取代冰霜壁垒）：每 ICEB_SIG_CD 秒（星级越高越快）把离你最近、屏幕上的普通敌人冻成冰块（见 iceBlock）；没有就等着，有了马上冻
+    const cd = ICEB_SIG_CD / K; P.sigT = (P.sigT ?? 3) - dt; P.sigReady = 1 - Math.max(0, P.sigT) / cd;
+    if (P.sigT <= 0) {
+      const h = hitPt(); let best = null, bd = 1e12;
+      for (const e of enemies) { if (e.hp <= 0 || e.ice || e.phased || e.para > 0 || iceThick(e) || !enemyOnScr(e)) continue; const q = (e.x - h.x) ** 2 + (e.y - h.y) ** 2; if (q < bd) { bd = q; best = e; } }
+      if (best) { iceBlock(best); P.sigT = cd; tone(1250, .18, 'triangle', .05, -.4); for (let i = 0; i < 8; i++) addPart({ t: 'glow', x: h.x + (best.x - h.x) * i / 8, y: h.y + (best.y - h.y) * i / 8, vx: 0, vy: 0, life: .3, max: .3, size: 12, c: ICEB_C }); }
     }
   } else if (sig.id === 'reflect') {
     // 相位反射：充能（6 秒，星级越高越快）满后，敌弹贴身时把周围的敌弹反弹回去，飞向最近的敌人
@@ -9079,14 +9104,6 @@ function drawSig() {
     drawGlow(d.x, d.y, 76, '150,70,255', .62 * a);
     ctx.globalCompositeOperation = 'source-over'; ctx.save(); ctx.globalAlpha = .62 * a; ctx.translate(d.x, d.y); ctx.rotate(d.ang || 0);
     drawPlayerShip(0, 0, 0, 1, time, curSkin, false, P.lv, P.branch[P.weapon], P.weapon); ctx.restore();
-    ctx.globalCompositeOperation = 'lighter';
-  }
-  // 冰霜壁垒：一排冰晶，出现 / 消失时淡入淡出，挨打多了变暗
-  if (P.wall) {   // 冰霜壁垒：一圈冰晶尖刺（插图），立起时从小到大，耐久越低越透明
-    const w = P.wall, h = hitPt(), im = TITLE_IMG.iicering, fade = Math.min(1, w.t * 4) * Math.min(1, (w.life - w.t) * 2), hk = .45 + .55 * Math.max(0, w.hp) / ICE_HP, R = ICE_R * Math.min(1, .6 + w.t * 1.6);
-    drawGlow(h.x, h.y, R * 2.4, '150,215,255', .22 * fade);
-    ctx.globalCompositeOperation = 'source-over';
-    if (im) { const D = R * 2 / .72; ctx.globalAlpha = fade * hk; ctx.drawImage(im, h.x - D / 2, h.y - D / 2, D, D); ctx.globalAlpha = 1; }
     ctx.globalCompositeOperation = 'lighter';
   }
   // 被冰壁冻住的敌机：盖一层寒霜
@@ -10250,7 +10267,7 @@ function drawWorld(demo) {
   drawRifts();
   if (SURV && !demo) drawEvtWorld();
   if (SURV) drawNewFoeFx();   // 随机事件：运输舰的金光、被围的友军、陨石雨预警（画在敌机下面）
-  for (const e of enemies) if (e.y > -60 && (!SURV || (e.y < H + 80 && e.x > -80 && e.x < W + 80))) { drawEnemy(e); if (e.elite && e.face !== undefined) drawEliteGuard(e); if (e.burn > 0) drawBurn(e); }
+  for (const e of enemies) if (e.y > -60 && (!SURV || (e.y < H + 80 && e.x > -80 && e.x < W + 80))) { drawEnemy(e); if (e.ice) drawIceCase(e, e.ice.a); if (e.elite && e.face !== undefined) drawEliteGuard(e); if (e.burn > 0) drawBurn(e); }
   if (SURV) drawSurvFx();
   drawStuns();
   if (!demo) drawEnemyLevels();
