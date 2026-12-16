@@ -3483,10 +3483,8 @@ function drawStarMap() {
   ctx.textAlign = 'center';
   const lh = save.lastHarvest;
   if (lh && (lh.cr || lh.al)) { ctx.font = `11px ${FONT}`; ctx.fillStyle = 'rgba(200,225,245,.7)'; ctx.fillText(`上一局：星球产出 星晶 ${lh.cr} · 合金 ${lh.al || 0}`, W / 2, 574); }
-  const bw = (W - 30) / 2;
-  uiBtn(12, H - 104, bw, 40, '记录 [R]', 'rec', { tint: 'gold', fill: 'rgba(70,60,20,.9)', stroke: '#ffd780' });
-  uiBtn(18 + bw, H - 104, bw, 40, '返回 [Esc]', 'back', { tint: 'steel' });
-  uiBtn(12, H - 56, W - 24, 42, '出击 [Enter]', 'surv', { tint: 'green', fill: 'rgba(15,95,75,.9)', stroke: '#8fffd0', fs: 15 });
+  uiBtn(12, H - 56, 110, 42, '记录 [R]', 'rec', { tint: 'gold', fill: 'rgba(70,60,20,.9)', stroke: '#ffd780' });
+  uiBtn(130, H - 56, W - 142, 42, '回机库 [Enter]', 'back', { fill: 'rgba(30,110,170,.9)', stroke: '#9fe8ff', fs: 15 });
   if (smRec) drawRecords();
 }
 function smZoom(f) { smCam.z = Math.min(2.2, Math.max(.45, smCam.z * f)); }
@@ -3494,8 +3492,7 @@ function smAct(a) {
   if (!a || a === 'nop') return;
   if (a === 'rec') { smRec = true; return; }
   if (a === 'recclose') { smRec = false; return; }
-  if (a === 'back') state = 'title';
-  else if (a === 'surv') startSurvival();
+  if (a === 'back') { state = 'hangar'; hangarPick = null; sfxTap(); }   // 2026-12-17：星图从机库进来，选完回机库
   else if (a === 'smz-') smZoom(1 / 1.25);
   else if (a === 'smz+') smZoom(1.25);
   else if (a === 'smtier') {
@@ -4129,15 +4126,14 @@ function onKey(e) {
   if (state === 'title' && (e.code === 'KeyV' || e.code === 'KeyH')) { goStation(); return; }
   if (STAGE_MODE_ON && state === 'title' && e.code === 'KeyX') { startGame(); return; }
   // （星球玩法已并入生存模式）
-  if (state === 'hangar') { if (hangarPick) { if (e.code === 'Escape') hangarPick = null; return; } if (e.code === 'Escape' || e.code === 'KeyH') state = 'title'; if (e.code === 'ArrowLeft') hangarAct('fprev'); if (e.code === 'ArrowRight') hangarAct('fnext'); if (e.code === 'KeyJ') state = 'gacha'; if (e.code === 'Enter') startDefault(); return; }
+  if (state === 'hangar') { if (hangarPick) { if (e.code === 'Escape') hangarPick = null; return; } if (e.code === 'Escape' || e.code === 'KeyH') state = 'title'; if (e.code === 'ArrowLeft') hangarAct('fprev'); if (e.code === 'ArrowRight') hangarAct('fnext'); if (e.code === 'KeyJ') state = 'gacha'; if (e.code === 'KeyS') hangarAct('smap'); if (e.code === 'Enter') startDefault(); return; }
   if (state === 'gacha') { if (gachaRes) { if (e.code === 'Escape' || e.code === 'Enter' || e.code === 'Space') gachaAct('resclose'); return; } if (e.code === 'Escape' || e.code === 'KeyJ') state = 'title'; if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') gachaPool = gachaPool === 'f' ? 'c' : 'f'; if (e.code === 'KeyH') state = 'hangar'; return; }
   if ((state === 'title' || state === 'over') && e.code === 'KeyH') { state = 'hangar'; hangarPick = null; return; }
   if ((state === 'title' || state === 'over') && e.code === 'KeyJ') { state = 'gacha'; return; }
   if (state === 'over' && e.code === 'Escape') { state = 'title'; return; }
   if (state === 'starmap' && smRec) { if (e.code === 'Escape' || e.code === 'KeyR') smRec = false; return; }
   if (state === 'starmap' && e.code === 'KeyR') { smRec = true; return; }
-  if (state === 'starmap') { if (e.code === 'Escape' || e.code === 'KeyS') state = 'title'; else if (e.code === 'Enter') startSurvival(); else if (e.code === 'Equal') smZoom(1.25); else if (e.code === 'Minus') smZoom(1 / 1.25); return; }
-  if (state === 'title' && e.code === 'KeyS') { smOpen(); return; }
+  if (state === 'starmap') { if (e.code === 'Escape' || e.code === 'KeyS' || e.code === 'Enter') smAct('back'); else if (e.code === 'Equal') smZoom(1.25); else if (e.code === 'Minus') smZoom(1 / 1.25); return; }
   if (state === 'build') { const k = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8'].indexOf(e.code), ids = buildIds(); if (k >= 0 && ids[k]) buildAct((buildCtx.pad.b === 'mod' ? 'm:' : 'b:') + ids[k]); if (e.code === 'Escape' || e.code === 'KeyB') closeBuild(); return; }
   if (state === 'paused' && e.code === 'KeyQ') { quitRun(); return; }
   if (e.code === 'Space' && state === 'play') useBomb();
@@ -7629,11 +7625,32 @@ function drawHangar() {
   panel(12, 420, W - 24, 24 + rows.length * 25, .82);
   rows.forEach(([n, v, c], i) => { const y = 438 + i * 25; ctx.textAlign = 'left'; ctx.font = `bold 11px ${FONT}`; ctx.fillStyle = '#7fa8c8'; ctx.fillText(n, 26, y); ctx.font = `12px ${FONT}`; ctx.fillStyle = c; ctx.fillText(v, 72, y); });
   ctx.textAlign = 'center';
+  drawHangarTarget(12, 574, W - 24, 76);
   uiBtn(10, H - 58, 78, 40, '返回', 'back', { tint: 'steel' });
   uiBtn(96, H - 58, 92, 40, '抽卡 [J]', 'gacha');
   uiBtn(196, H - 58, 150, 40, '出击 [Enter]', 'go', { tint: 'green', fill: 'rgba(30,110,170,.9)', stroke: '#9fe8ff', fs: 15 });
   if (tranFx) drawHangarArrive(cx, cy);
   if (hangarPick) drawPicker(hangarPick);
+}
+// 机库里的「目标星球」卡（2026-12-17，星图并进出击）：显示这一局去哪颗星球，点它打开星图换目标 / 修基地
+function drawHangarTarget(x, y, w, h) {
+  const t = smTarget(), pk = pressBegin('smap', x, y, w, h);
+  uiRects.push({ x, y, w, h, act: 'smap' });
+  panel(x, y, w, h, .88); ctx.strokeStyle = 'rgba(255,215,120,.55)'; ctx.lineWidth = 1.2; roundRect(x, y, w, h, 8); ctx.stroke();
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  if (t) {
+    const k = sectorKind(t.sec, t.slot), pal = PLANET_PAL[k];
+    smPlanet(x + 38, y + h / 2, RINGED.has(k) ? 15 : 20, k, 1);
+    ctx.font = `bold 10px ${FONT}`; ctx.fillStyle = '#ffd77a'; ctx.fillText('目标星球', x + 72, y + 17);
+    ctx.font = `bold 16px ${FONT}`; ctx.fillStyle = `rgb(${pal.atm})`; ctx.fillText(planetLabel(t.sec, t.slot), x + 72, y + 38);
+    ctx.font = `12px ${FONT}`; ctx.fillStyle = '#cfe2f0'; ctx.fillText((t.tier ? `难度 ${t.tier + 1}` : '难度 ' + '★'.repeat(SECTORS[t.sec].diff + 1)) + ' · ' + ENV_TXT[k], x + 72, y + 58);
+  } else {
+    ctx.font = `bold 10px ${FONT}`; ctx.fillStyle = '#ffd77a'; ctx.fillText('目标星球', x + 16, y + 20);
+    ctx.font = `bold 15px ${FONT}`; ctx.fillStyle = '#cfe2f0'; ctx.fillText('随机星球', x + 16, y + 44);
+  }
+  ctx.textAlign = 'right'; ctx.font = `bold 13px ${FONT}`; ctx.fillStyle = '#9fe8ff'; ctx.fillText('星图 [S] ›', x + w - 14, y + h / 2);
+  ctx.textAlign = 'center';
+  pressEnd(pk, x, y, w, h);
 }
 function drawPicker(slot) {
   const sl = SLOTS.find(s => s.id === slot), list = Object.values(GEAR).filter(d => d.slot === slot), rows = list.length + (slot === 'main' ? 0 : 1);
@@ -7671,6 +7688,7 @@ function hangarAct(a) {
   else if (a === 'back') state = 'title';
   else if (a === 'gacha') state = 'gacha';
   else if (a === 'go') startDefault();
+  else if (a === 'smap') { smOpen(); sfxTap(); }
 }
 
 // ---------- 抽卡界面 ----------
@@ -11093,7 +11111,7 @@ function drawCapRes() {
   rows.forEach(([gl, n, v], i) => { const y = 391 + i * 27; if (gl === 'igem') gem(64, y, 6); else drawGlyph(gl, 64, y, 15, '#8fdcff'); ctx.textAlign = 'left'; ctx.font = `13px ${FONT}`; ctx.fillStyle = '#b9d6ea'; ctx.fillText(n, 82, y); ctx.textAlign = 'right'; ctx.font = `bold 15px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText(v, W - 58, y); });
   ctx.textAlign = 'center';
   if (t > 1.9) {
-    ctx.font = `bold 15px ${FONT}`; const bt = r.tier ? `难度奖励  星晶 ×${tierK(r.tier).toFixed(1)}` : `星球受损 ${r.dmg ?? 0}% · 回星图用合金修复`, bw = ctx.measureText(bt).width, bc = r.tier ? '255,210,110' : '255,170,130';
+    ctx.font = `bold 15px ${FONT}`; const bt = r.tier ? `难度奖励  星晶 ×${tierK(r.tier).toFixed(1)}` : `星球受损 ${r.dmg ?? 0}% · 可在星图里用合金修复`, bw = ctx.measureText(bt).width, bc = r.tier ? '255,210,110' : '255,170,130';
     drawGlyph('planet', W / 2 - bw / 2 - 14, 520 + ex, 18, `rgb(${bc})`); ctx.fillStyle = `rgb(${bc})`; ctx.fillText(bt, W / 2 + 6, 521 + ex);
     ctx.font = `bold 16px ${FONT}`; ctx.fillStyle = '#bff4ff'; const tx = '获得星晶  ' + fmt(player.earned || 0), tw = ctx.measureText(tx).width; gem(W / 2 - tw / 2 - 12, 552 + ex, 8); ctx.fillText(tx, W / 2 + 4, 552 + ex);
     drawMatRow(W / 2, 578 + ex, player.matGot || [0, 0, 0], { plus: true, s: 18, fs: 13 });   // 本局捡到的材料
@@ -11249,7 +11267,7 @@ function drawTitle() {
   const sy = TITLE_IMG.bside ? 252 : 196;   // 新按钮在 Logo 下面开始排，避开 Logo 两侧的翅膀
   sideBtn(10, TITLE_IMG.bside ? sy + 44 : 236, 'gem', '抽卡', 'J', 'gacha', '255,200,110');
   // 2026-12-14：机库按钮去掉，换装合并进「出击」（先进太空站）
-  sideBtn(W - (TITLE_IMG.bside ? 80 : 74), TITLE_IMG.bside ? sy + 44 : 236, 'planet', '星图', 'S', 'starmap', '150,180,255');
+  // 2026-12-17：星图按钮去掉，并进出击（机库里的「目标星球」卡点开星图）
   if (STAGE_MODE_ON) sideBtn(W - 74, 368, 'sword', '闯关', 'X', 'normal', '255,150,120');
   if (sysOpen) drawSysMenu();
 }
