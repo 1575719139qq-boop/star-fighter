@@ -1294,7 +1294,7 @@ function defaultStats() {
 function startGame(demoRun) {
   if (!demoRun) initAudio();
   DEMO = false; ultCut = null; ultFx = []; odAllow = 0; ebFreeze = 0;
-  SURV = false; survFx = []; PLANET = false; planets = []; capRes = null; survDoom = null;
+  SURV = false; survFx = []; PLANET = false; planets = []; capRes = null; survDoom = null; railTurs = [];
   stage = 1; score = 0; dispScore = 0;
   player = { x: W / 2, y: H - 120, tx: W / 2, ty: H - 120, useTarget: false, armor: MAX_ARMOR, maxArmor: MAX_ARMOR, lv: 1, bombs: 3, inv: 2, fireT: 0, misT: 0, bank: 0, dead: false, deadT: 0,
     s: defaultStats(), ups: {}, syn: {}, wing: [], kills: 0, xp: 0, xpNext: 12, plevel: 1, rerolls: 1,
@@ -1359,7 +1359,7 @@ function startSurvival() {
   setPhase('surv');
   // 星球：前方远处有一颗，飞进轨道圈读条占领，占领后可以建基地
   // 每局只有一颗目标星球；占领后结算，之前的战机留下守护，已占领的星球给之后每局永久加成
-  winEnd = 0; evt = null; evtNext = EVT_FIRST; evtLast = ''; player.tmpWing = null; PLANET = true; planets = []; planetN = save.planets.length; planetOwned = save.planets.length; planetNextT = 0; ore = 0; oreGot = 0; oreMul = 1; modN = {}; buildCtx = null; capRes = null;
+  winEnd = 0; evt = null; evtNext = EVT_FIRST; evtLast = ''; player.tmpWing = null; PLANET = true; planets = []; railTurs = []; planetN = save.planets.length; planetOwned = save.planets.length; planetNextT = 0; ore = 0; oreGot = 0; oreMul = 1; modN = {}; buildCtx = null; capRes = null;
   const tg0 = smTarget(); survBossBase = tg0 ? tg0.sec : 0; runTier = tg0 && tg0.tier || 0; runHpK = tg0 ? 1 + .3 * (SECTORS[tg0.sec].diff + runTier) : 1;   // 每高一档难度相当于再深一个星区（敌人 +2 级）
   addPlanet(-Math.PI / 2);
   // 两颗彗星：一颗在出发点左侧（开局就能看到彗尾），一颗在行星右侧的轨道圈外
@@ -1468,6 +1468,7 @@ function worldShift(dx, dy) {
   for (const f of ultFx) if (f.shift) f.shift(dx, dy);
   for (const w of player.wing) mv(w);
   if (player.rail) { player.rail.x += dx; player.rail.y0 += dy; }
+  for (const t of railTurs) { if (!t.p) { t.x += dx; t.y += dy; if (t.ft < t.T) { t.sdx += dx; t.sdy += dy; } } if (t.shot) { t.shot.x += dx; t.shot.y0 += dy; } }   // 铁砧的磁轨炮台（挂在星球上的跟着星球走）
   if (player.decoy) mv(player.decoy);
   for (const s of stars) { const k = .3 + s.z * .5; s.x = ((s.x + dx * k) % W + W) % W; s.y = ((s.y + dy * k) % H + H) % H; }
   survBgX += dx * .25; survBgY += dy * .25;
@@ -1656,6 +1657,7 @@ function startDoom(captured) {
   survDoom = { t: 0, captured }; survWave.on = true; survEliteT = 2;
   // 基地被冲垮：这一局里建的炮塔、导弹井、维修站等全部炸掉（星球已经存进存档，不受影响），终结潮期间也不能再建——蹲在基地里挡不住
   for (const p of planets) for (const s of p.sites || []) if (s.b && !s.hub) { explosion(p.x + s.dx, p.y + s.dy, 30); s.b = null; s.lv = 0; s.hp = s.max = 0; }
+  for (const t of railTurs) { const q = rtPos(t); if (onScr(q.x, q.y, 60)) explosion(q.x, q.y, 30); } railTurs = [];
   for (const p of planets) { for (const id in p.rings || {}) for (const s of p.rings[id].u) { const x = p.x + s.dx, y = p.y + s.dy; if (x > -60 && x < W + 60 && y > -60 && y < H + 60) explosion(x, y, 30); } p.rings = {}; p.aegis = null; }
   floatText(W / 2, SURV_Y - 178, '终结潮来袭', 26, '#ff7a6a', 3);
   floatText(W / 2, SURV_Y - 148, captured ? '星球已占领 · 撑得越久越好' : '撑得越久越好', 14, '#ffd0c0', 3);
@@ -1863,7 +1865,7 @@ function survUpdate(dt) {
   if ((survWave.on || survDoom) && (survSpawnT -= dt) <= 0 && enemies.reduce((n, e) => n + !e.ice, 0) < (survDoom ? 220 : 140)) {
     // 占领星球之前怪少一些（间隔拉长 1.6 倍），打掉核心后恢复正常并开始反扑
     const tgt = planetTarget(), pre = PLANET && tgt && !tgt.def;
-    survSpawnT = Math.max(.22, 1 - survT / 150) * .82 * (boss ? 2.5 : 1) * (pre ? 1.6 : 1) * (survDoom ? .3 : 1);   // 首领战期间小怪少一些；终结潮刷得快 3 倍多
+    survSpawnT = Math.max(.22, 1 - survT / 150) * .82 * (boss ? 2.5 : 1) * (pre ? 1.6 : 1) * (survDoom ? .3 : 1) / newbieK();   // 首领战期间小怪少一些；终结潮刷得快 3 倍多
     const n = Math.min(survDoom ? 18 : 12, 3 + Math.floor(survT / 35) + (Math.random() < .3 ? 1 : 0) + (survDoom ? 4 : 0)), type = tier[Math.random() * tier.length | 0], a0 = rnd(0, TAU);
     const cnt = type === 'shieldbot' || type === 'tug' ? 1 : type === 'pylon' ? 2 : SURV_MELEE.has(type) ? n : Math.ceil(n / 3);
     for (let i = 0; i < cnt; i++) survSpawn(type, a0 + rnd(-.35, .35));
@@ -2484,6 +2486,8 @@ function startDefense(p) {
 // 实测整场反攻的破坏量大约是 900 + 120 × 序号，所以改成 1500 起步、每颗 +9%：第一颗最容易，之后慢慢变难
 // 2026-12-15 用户守不住（星球被夺回）→ 1500 改 2100（+40%），敌人和波数不变
 const DEF_PREP = 25, PLANET_HP = 2100, PLANET_HP_UP = .09;
+// 2026-12-17 新手降难（用户选「只少刷敌人」）：占领第 2 颗星球之前，敌人刷新 -30%（平时刷怪间隔拉长、反攻小队人数 ×.7）
+const NEWBIE_K = .7, newbieK = () => save.planets.length < 2 ? NEWBIE_K : 1;
 // 每一波换一个主攻方向（不和上一波相邻）
 function defFront(p) { const d = p.def, n = p.zones.length; if (!d || n < 4) return; d.front = (d.front + 2 + (Math.random() * (n - 3) | 0)) % n; }
 // 敌军造成的「小规模破坏」：星球受损 + 地表炸出一个小坑；到上限就是被夺回
@@ -2504,6 +2508,7 @@ function spawnDefender(p, role, aa) {
   const e = enemies[enemies.length - 1], b = survBaseLv(); e.lvBase = b; e.elv = b + lvRoll(); const k = lvHpK(e.elv); e.hp *= k; e.maxHp *= k; e.fireT = rnd(1, 2);
   // 自爆艇：这块地上有设施就撞设施，没有就撞地表；攻城炮艇：炮击这块地表
   if (role === 'raid') e.raid = z.site.b && !z.site.hub ? z.site : z; else e.siege = z;
+  const rts = role === 'raid' && railTurs.filter(t => t.p === p && t.hp > 0 && t.ft >= t.T); if (rts && rts.length && Math.random() < .3) e.raid = rts[Math.random() * rts.length | 0];   // 三成去撞铁砧的磁轨炮台
   return e;
 }
 // 守护阶段：每一波刷怪期间，每 4 秒有一小队敌军专门冲向 / 炮击我方基地（普通敌人照常追你）
@@ -2518,7 +2523,7 @@ function defStep(p, dt) {
   // 每队几架原来随波数涨（每 4 波 +1）：现在 5 波走完原来 8 波的涨幅，实测总数和原来差 3% 以内
   const w0 = d.winWave - DEF_AFTER, wEff = w0 + (survWave.n - w0) * 8 / DEF_AFTER;
   const last = d.aa != null, n = (2 + Math.floor(wEff / 4) + Math.floor(p.i / 3)) * (last ? 2 : 1);
-  for (let k = 0; k < n; k++) spawnDefender(p, Math.random() < .55 ? 'raid' : 'siege', d.aa);
+  for (let k = 0, m = Math.max(1, Math.round(n * newbieK())); k < m; k++) spawnDefender(p, Math.random() < .55 ? 'raid' : 'siege', d.aa);
 }
 // 总攻：最后一波开打时定一个来向，横幅提示，一只精英带队去炮击指挥中心（顶替下一只例行精英，不多刷）
 function defAssault(p) {
@@ -2606,6 +2611,7 @@ const modCost = id => MODS[id].base + MODS[id].step * (modN[id] || 0);
 const modOk = id => { const m = MODS[id]; return (!m.max || (modN[id] || 0) < m.max) && (!m.cond || m.cond(player)); };
 // 敌军打中了一块地 / 一座设施：星球受损；那里的设施（指挥中心除外）也掉血
 function siteHit(s, d) {
+  if (s.rail) { railTurHurt(s, d); return; }   // 铁砧的磁轨炮台：只掉炮台的血，不算星球受损
   const p = s.p; if (!s.b || !p.def || p.owned || p.lost) return;
   const o = s.zone ? s.site : s;
   if (o && o.b && !o.hub) { o.hp -= d; o.hit = .15; if (o.hp <= 0) { const x = p.x + o.dx, y = p.y + o.dy; explosion(x, y, 30); floatText(x, y - 30, BUILDS[o.b].name + ' 被摧毁', 13, '#ff8a7a', 1.4); o.b = null; o.lv = 0; o.hp = o.max = 0; } }
@@ -5635,7 +5641,7 @@ const ULT_DEF = {
   owl: { name: '超新星', c: '200,255,130' },
   storm: { name: '万雷天罚', c: '150,175,255' },
   gold: { name: '日蚀', c: '255,200,90' },
-  anvil: { name: '撞锤冲锋', c: '80,255,200' },
+  anvil: { name: '磁轨炮台', c: '80,255,200' },   // 2026-12-17 替换撞锤冲锋
   gemini: { name: '寄生控制', c: '255,180,60' },
 };
 let ultCut = null, ultFx = [], ultReadyT = -9, ultBtn = null, odAllow = 0, ebFreeze = 0;   // ebFreeze：次元斩的静止还剩几秒（敌弹、首领定住）
@@ -5678,6 +5684,107 @@ function ramFx() { for (const f of ultFx) if (f.ram) return f; return null; }
 const ramOn = () => { const f = ramFx(); return !!f && f.t < RAM_T; };
 const ramK = () => { const f = ramFx(); return f ? clamp(Math.min(f.t / .25, (f.dur - f.t) / .25), 0, 1) : 0; };
 function ultTargets(m = 30) { return targets().filter(t => onScr(t.x, t.y, m)); }
+// ================= 铁砧的磁轨炮台（2026-12-17）=================
+// RT_HP 血；每 RT_CD 秒朝 RT_RANGE 内最近的目标打一发贯穿整条线的磁轨炮（每个目标 RT_DMG 倍必杀伤害，首领 / 据点减半）。
+// 敌弹打中 -RT_BUL，敌机撞上 -RT_RAM（同一只 .6 秒一次），自爆艇 -30；维修站在时每秒回 RT_FIX × 维修站等级。数量、时间都不限（用户：无限）
+const RT_HP = 420, RT_CD = 1.1, RT_RANGE = 640, RT_LEN = 900, RT_DMG = .27, RT_SLAM = 1, RT_SLAM_R = 230, RT_BUL = 8, RT_RAM = 20, RT_FIX = 5, RT_R = 24;
+let railTurs = [];
+const rtPos = t => t.p ? { x: t.p.x + t.dx, y: t.p.y + t.dy } : { x: t.x, y: t.y };
+function railTurThrow(P) {
+  const h = hitPt(), tp = planetTarget();
+  const t = { rail: true, b: 'rail', hp: RT_HP, max: RT_HP, cd: .6, aim: 0, hit: 0, ft: 0, T: .5, shot: null, c: LOOK.emis };
+  if (tp) {
+    let a = Math.atan2(h.y - tp.y, h.x - tp.x);
+    for (let i = 1; i < 12 && railTurs.some(o => o.p === tp && Math.abs(Math.atan2(Math.sin(o.a - a), Math.cos(o.a - a))) * tp.baseR < 70); i++) a += (i % 2 ? i : -i) * 72 / tp.baseR;   // 和已有的炮台错开，不叠在一起
+    const r = surfaceR(tp, a) + 12;
+    Object.assign(t, { p: tp, a, dx: Math.cos(a) * r, dy: Math.sin(a) * r, sdx: h.x - tp.x, sdy: h.y - tp.y });
+  } else Object.assign(t, { p: null, a: -Math.PI / 2, x: h.x, y: h.y - 140, sdx: h.x, sdy: h.y, life: 15 });   // 没有星球（主页演示）：落在机头前方，15 秒后收走
+  const q = rtPos(t), dist = Math.hypot(q.x - h.x, q.y - h.y); t.T = clamp(dist / 1500, .35, .9); t.aim = t.a + Math.PI / 2;
+  railTurs.push(t);
+  tone(110, .5, 'sawtooth', .07, 1.5); noise(.4, .12, 900);
+  return t;
+}
+function railTurLand(t) {
+  const q = rtPos(t), c = t.c, d = ultDmg();
+  explosion(q.x, q.y, 46); fxPart('nova', q.x, q.y, RT_SLAM_R * 2.2, .5, { c, g0: .25, g1: 1 }); flash = Math.max(flash, .25); shake = Math.max(shake, 12);
+  for (let i = 0; i < 18; i++) { const a = rnd(0, TAU), v = rnd(140, 420); addPart({ t: 'spark', x: q.x, y: q.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: .5, max: .5, c }); }
+  for (const g of ultTargets(40)) {
+    const dx = g.x - q.x, dy = g.y - q.y, dd = Math.hypot(dx, dy) || 1; if (dd > RT_SLAM_R + tReach(g)) continue;
+    ultHit(g, d * RT_SLAM, c); if (g.kind === 'e') push(g.ref, dx / dd * 380, dy / dd * 380);
+  }
+  noise(.5, .3, 380); tone(60, .7, 'sawtooth', .1, -.5);
+}
+function railTurHurt(t, n) {
+  if (t.hp <= 0 || t.ft < t.T) return;
+  t.hp -= n; t.hit = .15;
+  if (t.hp > 0) return;
+  const q = rtPos(t); explosion(q.x, q.y, 40); t.b = null;
+  if (onScr(q.x, q.y, 40)) floatText(q.x, q.y - 34, '磁轨炮台 被摧毁', 13, '#ff8a7a', 1.4);
+}
+function railTurStep(dt) {
+  if (!railTurs.length) return;
+  for (const t of railTurs) {
+    if (t.shot && (t.shot.t += dt) > RAIL_FX) t.shot = null;
+    if (t.ft < t.T) { t.ft += dt; if (t.ft >= t.T) railTurLand(t); continue; }
+    if (t.life !== undefined && (t.life -= dt) <= 0) { t.hp = 0; continue; }
+    if (t.hit > 0) t.hit -= dt;
+    const q = rtPos(t);
+    // 维修站（地面环）在：慢慢回血
+    const rp = t.p && t.p.rings && t.p.rings.repair; if (rp && t.hp < t.max) t.hp = Math.min(t.max, t.hp + RT_FIX * rp.lv * dt);
+    // 挡敌弹 / 被撞
+    for (const b of eBullets) { if (b.dead || (b.x - q.x) ** 2 + (b.y - q.y) ** 2 > (RT_R + (b.r || 4)) ** 2) continue; b.dead = true; hitSpark(b.x, b.y, t.c); railTurHurt(t, RT_BUL); }
+    for (const e of enemies) {
+      if (e.hp <= 0 || e.ice || e.raid === t) continue; const dx = e.x - q.x, dy = e.y - q.y, dd = Math.hypot(dx, dy) || 1; if (dd > RT_R + e.r) continue;
+      if ((e.rtT || 0) > time) continue; e.rtT = time + .6; railTurHurt(t, RT_RAM); push(e, dx / dd * 240, dy / dd * 240);
+    }
+    if (t.hp <= 0) continue;
+    // 瞄准 + 开火
+    let best = null, bd = RT_RANGE * RT_RANGE;
+    for (const g of targets()) { const k = (g.x - q.x) ** 2 + (g.y - q.y) ** 2; if (k < bd) { bd = k; best = g; } }
+    if (best) { let da = Math.atan2(best.x - q.x, -(best.y - q.y)) - t.aim; da = Math.atan2(Math.sin(da), Math.cos(da)); t.aim += clamp(da, -8 * dt, 8 * dt); }
+    if ((t.cd -= dt) > 0) continue;
+    if (!best) { t.cd = .2; continue; }
+    t.aim = Math.atan2(best.x - q.x, -(best.y - q.y)); t.cd = RT_CD;
+    const ux = Math.sin(t.aim), uy = -Math.cos(t.aim), mx = q.x + ux * 22, my = q.y + uy * 22, dmg = ultDmg() * RT_DMG;
+    for (const g of lineTargets([[mx, my], [mx + ux * RT_LEN, my + uy * RT_LEN]], 16)) applyHit(g, dmg * (g.kind === 'e' ? 1 : .5), g.x, g.y, t.c, .5);
+    t.shot = { x: mx, y0: my, len: RT_LEN, w: 13, offs: [[0, 1]], t: 0, c: t.c, ang: t.aim };
+    if (onScr(q.x, q.y, 60)) { noise(.14, .05, 2600); tone(240, .14, 'sawtooth', .035, -.6); }
+  }
+  railTurs = railTurs.filter(t => t.hp > 0);
+}
+// 炮台图：建筑地基 + 炮塔贴图（着成战机颜色、放大），飞行途中从大到小落下来
+const bsTintC = {};
+function bsTint(k, rgb) {
+  const key = k + '|' + rgb; if (bsTintC[key]) return bsTintC[key]; const im = BS_IMG[k]; if (!im) return null;
+  const c = document.createElement('canvas'); c.width = im.width; c.height = im.height; const g = c.getContext('2d');
+  g.drawImage(im, 0, 0); g.globalCompositeOperation = 'color'; g.fillStyle = `rgb(${rgb})`; g.fillRect(0, 0, c.width, c.height);
+  g.globalCompositeOperation = 'destination-in'; g.drawImage(im, 0, 0); return bsTintC[key] = c;
+}
+function drawRailTurs() {
+  for (const t of railTurs) {
+    let q = rtPos(t), sc = 1, rot = 0;
+    if (t.ft < t.T) {   // 飞行：从抛出点沿弧线落到地表，越落越小
+      const k = t.ft / t.T, s0 = t.p ? { x: t.p.x + t.sdx, y: t.p.y + t.sdy } : { x: t.sdx, y: t.sdy };
+      q = { x: s0.x + (q.x - s0.x) * k, y: s0.y + (q.y - s0.y) * k - Math.sin(k * Math.PI) * 60 }; sc = 1.9 - .9 * k; rot = k * 5;
+      ctx.globalCompositeOperation = 'lighter'; drawGlow(q.x, q.y, 70 * sc, t.c, .55); ctx.globalCompositeOperation = 'source-over';
+      if (Math.random() < .6) addPart({ t: 'glow', x: q.x + rnd(-8, 8), y: q.y + rnd(-8, 8), vx: 0, vy: 0, life: .35, max: .35, size: rnd(16, 26), c: t.c });
+    }
+    if (!onScr(q.x, q.y, 80)) continue;
+    const head = bsTint('turret', t.c), g = BS_GEO.turret;
+    ctx.save(); ctx.translate(q.x, q.y);
+    ctx.globalCompositeOperation = 'lighter'; drawGlow(0, 0, 80 * sc, t.c, .3 + (t.cd < .3 ? .3 * (1 - t.cd / .3) : 0)); ctx.globalCompositeOperation = 'source-over';
+    ctx.save(); ctx.rotate((t.a || 0) + Math.PI / 2 + rot); bsDraw('pad', 1.15 * sc); ctx.restore();
+    ctx.save(); ctx.rotate(t.aim + rot);
+    if (head) { const w = g.w * 1.5 * sc, h = w * head.height / head.width; ctx.drawImage(head, -w / 2, -h * (g.py || .5), w, h); } else bsDraw('turret', 1.5 * sc);
+    ctx.restore();
+    ctx.globalCompositeOperation = 'lighter';
+    if (t.hit > 0) drawGlow(0, 0, 70, '255,70,60', .5);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.restore();
+    if (t.ft >= t.T) { const k = Math.max(0, t.hp / t.max); ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(q.x - 20, q.y + 40, 40, 5); ctx.fillStyle = k > .4 ? `rgb(${t.c})` : '#ff6a5a'; ctx.fillRect(q.x - 20, q.y + 40, 40 * k, 5); }
+  }
+}
+function drawRailTurShots() { for (const t of railTurs) if (t.shot) drawRail(t.shot); }
 function ultHit(t, d, col) { if (t.kind === 'b') d = Math.min(d * 5, t.ref.maxHp * .08); applyHit(t, d, t.x, t.y, col, .25); }
 // ================= 冰块（2026-12-15 用户：霜蝎冻住的敌人变成冰块）=================
 // 普通敌人冻成冰块：不开火、不撞你、不追你，一直慢慢漂（漂远了照常清掉）；打碎它照常掉经验。
@@ -6127,40 +6234,11 @@ const ULT_FX = {
     };
     return f;
   },
+  // 铁砧 · 磁轨炮台（2026-12-17 用户：「向星球抛一个带血量的磁轨炮」）：把一座炮台抛向星球、砸在离你最近的地表上，
+  // 落地冲击 RT_SLAM 倍必杀伤害；之后一直在（直到被打爆），自动用磁轨炮打附近的敌人。算我方建筑：挡敌弹、会被撞、反攻的自爆艇会去撞它，维修站会修它（见 railTurStep）
   anvil(P, d, c) {
-    const f = { t: 0, dur: RAM_T + .25, ram: true, cd: new Map(), dir: null, hits: 0, ended: false };
-    P.inv = Math.max(P.inv, RAM_T + .9);
-    noise(1.2, .3, 300); tone(90, 1.2, 'sawtooth', .08, 2.5);
-    f.upd = dt => {
-      const h = hitPt();
-      if (f.t >= RAM_T) {
-        if (!f.ended) { f.ended = true; fxPart('nova', h.x, h.y, 300, .4, { c, g0: .2, g1: 1 }); for (const t of ultTargets(10)) if (t.kind === 'e') { const dx = t.x - h.x, dy = t.y - h.y, dd = Math.hypot(dx, dy) || 1; if (dd < 150) push(t.ref, dx / dd * 260, dy / dd * 260); } tone(140, .3, 'sawtooth', .05, -.5); }
-        return;
-      }
-      P.inv = Math.max(P.inv, .9);
-      if (Math.hypot(P.mvx || 0, P.mvy || 0) > 10) f.dir = Math.atan2(P.mvy, P.mvx); else if (f.dir === null) f.dir = (SURV ? P.ang || 0 : 0) - Math.PI / 2;
-      for (const [k, v] of f.cd) { if (v <= dt) f.cd.delete(k); else f.cd.set(k, v - dt); }
-      for (const t of ultTargets(40)) {
-        if (f.cd.has(t.ref)) continue;
-        const dx = t.x - h.x, dy = t.y - h.y, dd = Math.hypot(dx, dy) || 1; if (dd > RAM_R + tReach(t)) continue;
-        const big = t.kind !== 'e';
-        f.cd.set(t.ref, big ? .35 : .5); ultHit(t, d * (big ? .25 : .6), c); f.hits++;
-        if (!big) push(t.ref, dx / dd * 420, dy / dd * 420);
-        const ix = h.x + dx / dd * RAM_R, iy = h.y + dy / dd * RAM_R;
-        fxPart('flare', ix, iy, 110, .25, { c, g0: .4, g1: 1.1 });
-        for (let i = 0; i < 6; i++) { const a = Math.atan2(dy, dx) + rnd(-1, 1), v = rnd(160, 380); addPart({ t: 'spark', x: ix, y: iy, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: .35, max: .35, c }); }
-        shake = Math.max(shake, 7); noise(.15, .13, 480);
-      }
-      if (Math.random() < dt * 45) addPart({ t: 'glow', x: h.x - Math.cos(f.dir) * 30 + rnd(-16, 16), y: h.y - Math.sin(f.dir) * 30 + rnd(-16, 16), vx: -Math.cos(f.dir) * 140, vy: -Math.sin(f.dir) * 140, life: .35, max: .35, size: rnd(14, 28), c });   // 尾迹
-    };
-    f.drw = () => {   // 撞角：冲的方向上一道弧形能量罩 + 全身光晕
-      const k = ramK(); if (k <= 0) return;
-      const h = hitPt(), a = f.dir ?? -Math.PI / 2, cr = fxGet('crescent', c);
-      ctx.globalCompositeOperation = 'lighter';
-      drawGlow(h.x, h.y, 120 * k, c, .32 * k);
-      if (cr) { const w = 150 * k * (1 + .06 * Math.sin(time * 30)), hh = w * cr.height / cr.width; ctx.save(); ctx.translate(h.x + Math.cos(a) * 40 * k, h.y + Math.sin(a) * 40 * k); ctx.rotate(a + Math.PI / 2); ctx.globalAlpha = .9 * k; ctx.drawImage(cr, -w / 2, -hh * .62, w, hh); ctx.restore(); ctx.globalAlpha = 1; }
-    };
-    return f;
+    const t = railTurThrow(P);
+    return { t: 0, dur: t ? t.T + .1 : .1, upd() {} };
   },
   // 黄金 · 日蚀（2026-12-14 改，原来是「圣辉审判」；黑日的图是用户自己画的）：机体正上方升起一轮黑日，
   // 1.4 秒内把屏幕上的敌机往黑日里吸、敌弹吞掉，然后中心的十字星爆开，屏幕上所有目标各吃 1 倍必杀伤害（和圣辉审判的总量一样）。
@@ -6257,7 +6335,7 @@ function startDemo() {
   const bs = BRANCHES[P.weapon]; if (bs) { P.branch[P.weapon] = bs[Math.random() * bs.length | 0].id; P.evoAsked[P.weapon] = true; }
   P.s.wingmen = Math.max(P.s.wingmen, 2);   // 演示带两架僚机（原来是两种副武器）
   setPhase('surv');
-  PLANET = false; planets = []; ore = 0; oreGot = 0; oreMul = 1; modN = {}; buildCtx = null; capRes = null; runHpK = 1; runTier = 0;
+  PLANET = false; planets = []; railTurs = []; ore = 0; oreGot = 0; oreMul = 1; modN = {}; buildCtx = null; capRes = null; runHpK = 1; runTier = 0;
   demo = { t: 0, ult: 2.5, wa: rnd(0, TAU), key: demoKey() };
 }
 function demoStep(dt) {
@@ -6889,6 +6967,7 @@ function update(dt) {
   updateBullets(dt);
   updateBossHaz(dt);
   planetStep(dt);
+  railTurStep(dt);   // 铁砧的磁轨炮台
   updateRifts(dt);
   updatePickups(dt);
   updateParts(dt);
@@ -6919,7 +6998,7 @@ const SKINS = {
   owl: { name: '夜枭', weapon: 'vulcan', hull: 'delta', sig: { id: 'reflect', unlock: 3, name: '相位反射', desc: '充能满后，贴身的敌弹被反弹回去打敌人' }, ramp: ['#070904', '#262e16', '#5a6a32', '#c8d498'], emis: '190,255,120', flame: '120,230,60', flame2: '210,255,150', core: '255,90,40', acc2: '#e8ffc0' },
   storm: { name: '苍雷', weapon: 'thunder', hull: 'fsw', sig: { id: 'blink', unlock: 3, name: '雷霆疾走', desc: '每次冲刺在路上落下三道雷，打伤附近的敌人' }, ramp: ['#03071a', '#122a6a', '#3a6ad8', '#dce6ff'], emis: '140,220,255', flame: '80,140,255', flame2: '180,220,255', core: '255,230,60', acc2: '#d8e8ff' },
   gold: { name: '黄金', weapon: 'wheel', sig: { id: 'harvest', unlock: 3, name: '黄金收割', desc: '每击毁 20 个敌人，主武器伤害 +2%，整局有效，最多 +40%' }, ramp: ['#1e1204', '#7a5212', '#c99a34', '#f4d680'], emis: '255,250,220', flame: '255,170,50', flame2: '255,230,150', core: '255,40,90', acc2: '#fff6c0' },
-  // 铁砧（2026-11-23 第 8 台）：重装炮台机，原配磁轨炮。专属「架炮」站住不动才生效；必杀「撞锤冲锋」由玩家自己操控去撞
+  // 铁砧（2026-11-23 第 8 台）：重装炮台机，原配磁轨炮。专属「架炮」站住不动才生效；必杀「磁轨炮台」（2026-12-17，原来是撞锤冲锋）往星球上砸一座炮台
   anvil: { name: '铁砧', weapon: 'rail', sig: { id: 'deploy', unlock: 3, name: '架炮', desc: '停住 1 秒后架起炮架，主武器伤害 +35%、攻速 +20%，一动就收起' }, ramp: ['#06090a', '#1c2428', '#465158', '#a8b8bc'], emis: '80,255,200', flame: '40,220,170', flame2: '170,255,225', core: '255,120,60', acc2: '#c8ffe8' },
   // 蜂岚（2026-12-14 由「双子」推倒重做，id 仍是 gemini；传说战机，只能从补给大奖拿到）：主武器「蜂群」、专属「蜂后号令」、必杀「寄生控制」
   gemini: { name: '蜂岚', weapon: 'swarm', legend: true, sig: { id: 'queen', unlock: 3, name: '蜂后号令', desc: '每 12 秒所有蜂机扑向血最多的敌人，伤害 +50%' }, ramp: null, emis: '255,180,60', flame: '255,150,40', flame2: '255,215,140', core: '120,200,255', acc2: '#ffe2a8' },
@@ -10348,6 +10427,7 @@ function drawHole(h) {
 // 画游戏世界（星球、敌人、子弹、战机、粒子、飘字）；demo = 主界面演示（不画等级标签和受击判定环）
 function drawWorld(demo) {
   if (PLANET) drawPlanets();
+  if (railTurs.length) drawRailTurs();
   for (const p of pickups) drawPickup(p);
   for (const w of wrecks) drawWreck(w);
   for (const h of holes) drawHoleWell(h);
@@ -10420,6 +10500,7 @@ function drawWorld(demo) {
   if (P.mirror && P.mirror.st.flameFx) { const f0 = P.flameFx; P.flameFx = P.mirror.st.flameFx; drawFlameFx(); P.flameFx = f0; }
   if (!P.dead) for (const bm of P.beams) drawBeam(bm);
   if (!P.dead && P.rail) drawRail(P.rail);
+  drawRailTurShots();
   if (!P.dead && P.mirror && P.mirror.st.rail) drawRail(P.mirror.st.rail);
   if (!P.dead && P.weapon === 'rail' && P.railK > .03) drawRailCharge();
   drawSig();
