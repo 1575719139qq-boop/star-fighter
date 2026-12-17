@@ -1483,6 +1483,18 @@ const CAM_K = 4, CAM_MAX = 64;   // 镜头每秒追上偏移的几倍；机体�
 // 必杀按钮 / 空格：点一下（0.25 秒内松开）冲刺，按住 0.5 秒放必杀（必杀能量没满时按住无效，松开也不冲刺）。
 // 冲刺和必杀能量分开：冲刺存 DASH_N 格，每格 DASH_CD 秒回满；冲 DASH_D 距离，期间 DASH_INV 秒无敌
 const DASH_D = 90, DASH_T = .12, DASH_INV = .3, DASH_N = 2, DASH_CD = 3, DASH_TAP = .25, ULT_HOLD = .5;
+// 暗影的冲刺换成「遁入虚空」（2026-12-17 用户）：VOID_T 秒内不能开火、不会被打中（敌弹、撞击、地面伤害都穿过去），移速 ×VOID_SPD，僚机一起消失；1 格，VOID_CD 秒回满
+const VOID_T = 1.5, VOID_SPD = 1.8, VOID_CD = 6, VOID_C = '190,110,255';
+const voidSkin = () => curSkin === 'phantom';
+const voidOn = () => (player && player.voidT || 0) > 0;
+const dashMax = () => voidSkin() ? 1 : DASH_N, dashCdT = () => voidSkin() ? VOID_CD : DASH_CD;
+function voidFx(on) {
+  const P = player, h = hitPt();
+  fxPart('nova', h.x, h.y, on ? 170 : 130, .35, { c: VOID_C, g0: .3, g1: 1 });
+  for (let i = 0; i < 14; i++) { const a = rnd(0, TAU), v = rnd(60, 200); addPart({ t: 'glow', x: h.x, y: h.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: .4, max: .4, size: rnd(12, 22), c: VOID_C }); }
+  for (const w of P.wing) { addPart({ t: 'glow', x: w.x, y: w.y, vx: 0, vy: 0, life: .35, max: .35, size: 46, c: VOID_C }); addPart({ t: 'ring', x: w.x, y: w.y, vx: 0, vy: 0, life: .3, max: .3, size: 60, c: VOID_C }); }
+  if (on) { noise(.3, .09, 700); tone(300, .3, 'sine', .05, -.6); } else { noise(.15, .07, 1800); tone(240, .18, 'sine', .04, 1.2); }
+}
 let ultHold = null;   // { id, t0, fired }
 const nowS = () => performance.now() / 1000;
 function ultPress(id) { if (state !== 'play' || !SURV) return; ultHold = { id, t0: nowS(), fired: false }; }
@@ -1497,12 +1509,14 @@ function ultHoldStep() {   // 每帧检查：按够 0.5 秒且能量满 → 放�
 function doDash() {
   const P = player; if (!P || P.dead || state !== 'play' || !SURV || P.dash) return;
   const fl = spinFx(); if ((fl && fl.fly) || ramOn()) return;
-  if ((P.dashN ?? DASH_N) < 1) { tone(160, .08, 'square', .03); return; }
+  if (voidSkin() && P.voidT > 0) return;
+  if ((P.dashN ?? dashMax()) < 1) { tone(160, .08, 'square', .03); return; }
+  if (voidSkin()) { P.dashN = (P.dashN ?? dashMax()) - 1; if (!(P.dashCd > 0)) P.dashCd = dashCdT(); P.voidT = VOID_T; P.beams = []; voidFx(true); return; }   // 暗影：遁入虚空，不位移
   let dx = P.mvx || 0, dy = P.mvy || 0;
   if (!dx && !dy) { dx = P.lastMvx || 0; dy = P.lastMvy || 0; }
   if (!dx && !dy) { const a = P.ang || 0; dx = Math.sin(a); dy = -Math.cos(a); }
   const l = Math.hypot(dx, dy) || 1;
-  P.dashN = (P.dashN ?? DASH_N) - 1; if (!(P.dashCd > 0)) P.dashCd = DASH_CD;
+  P.dashN = (P.dashN ?? dashMax()) - 1; if (!(P.dashCd > 0)) P.dashCd = dashCdT();
   P.dash = { t: 0, ux: dx / l, uy: dy / l, x0: P.x, y0: P.y + HIT_OY, n: 0 }; P.dashInv = DASH_INV;
   noise(.18, .1, 2600); tone(520, .1, 'triangle', .04, 1.6);
 }
@@ -1519,13 +1533,14 @@ function dashStep(dt) {
 }
 function dashRecharge(dt) {
   ultHoldStep(); const P = player; if (P.dashInv > 0) P.dashInv -= dt;
-  if ((P.dashN ?? DASH_N) >= DASH_N) { P.dashCd = 0; return; }
-  if ((P.dashCd -= dt) <= 0) { P.dashN = (P.dashN ?? DASH_N) + 1; P.dashCd = P.dashN < DASH_N ? DASH_CD : 0; }
+  if (P.voidT > 0 && (P.voidT -= dt) <= 0) { P.voidT = 0; voidFx(false); }   // 暗影：时间到，从虚空里出来
+  const N = dashMax(); if ((P.dashN ?? N) >= N) { P.dashCd = 0; return; }
+  if ((P.dashCd -= dt) <= 0) { P.dashN = (P.dashN ?? N) + 1; P.dashCd = P.dashN < N ? dashCdT() : 0; }
 }
 function survMove(dt, dx, dy) {
   const P = player; let vx = 0, vy = 0;
   const fl = spinFx(); if (fl && fl.fly) { P.mvx = P.mvy = 0; return; }   // 赤焰必杀绕圈飞行时：画面固定，移动输入暂时无效
-  const base = SURV_SPEED * survMoveK() * planetSlowK() * tugK * (ramOn() ? RAM_SPD : 1);   // tugK：被牵引艇锁住时变慢   // 撞锤冲锋期间加速
+  const base = SURV_SPEED * survMoveK() * planetSlowK() * tugK * (ramOn() ? RAM_SPD : 1) * (voidOn() ? VOID_SPD : 1);   // tugK：被牵引艇锁住时变慢   // 撞锤冲锋期间加速
   if (dx || dy) { const l = Math.hypot(dx, dy), sp = keys.ShiftLeft || keys.ShiftRight ? base * .55 : base; vx = dx / l * sp; vy = dy / l * sp; }
   else if (P.joy) { vx = P.joy.x * base; vy = P.joy.y * base; }
   P.mvx = vx; P.mvy = vy; if (vx || vy) { P.lastMvx = vx; P.lastMvy = vy; }
@@ -4301,7 +4316,7 @@ function updatePlayer(dt) {
 
   // 自动射击
   const S = P.s, eff = Math.min(6, P.lv + (overdrive > 0 ? 1 : 0)), rate = S.rateMul * (overdrive > 0 ? 1.5 : 1) * (SURV ? survRateK() : 1);
-  const hold = phase === 'storm' || ultFx.some(q => q.hold) || (ultCut && ultCut.id === 'silver');   // 2026-12-14：银翼放必杀（极光万针，含切入画面）时本体停火
+  const hold = phase === 'storm' || ultFx.some(q => q.hold) || (ultCut && ultCut.id === 'silver') || voidOn();   // 暗影在虚空里：主武器和僚机都不开火   // 2026-12-14：银翼放必杀（极光万针，含切入画面）时本体停火
   if (hold) P.beams = [];
   if (SURV) survAim(dt);
   // 生存模式：在"机头朝上"的坐标系里开火（闯关模式下直接执行）
@@ -4322,7 +4337,7 @@ function updatePlayer(dt) {
   const dm = (P.wingDmg || 1) * S.dmgMul * WING_K * (WING_BAL[wt] || 1) * (P.syn.escort ? 1.5 : 1);   // 整体系数 × 各种僚机的平衡系数 × 机库星级
   P.orbs = [];
   P.wing.forEach((w, i) => {
-    if (gd) for (const b of eBullets) if (!b.dead && (b.x - w.x) ** 2 + (b.y - w.y) ** 2 < 900) { b.dead = true; hitSpark(b.x, b.y, '120,255,200'); }
+    if (gd && !voidOn()) for (const b of eBullets) if (!b.dead && (b.x - w.x) ** 2 + (b.y - w.y) ** 2 < 900) { b.dead = true; hitSpark(b.x, b.y, '120,255,200'); }
     if (hold) return;
     // 雷电僚机：身边绕一颗雷球，撞到敌人造成伤害（2026-11-23 不再切碎敌弹）
     if (wt === 'tesla') {
@@ -5310,7 +5325,7 @@ function heBoom(b) {
 }
 function hurtPlayer(dmg = 1) {
   const P = player;
-  if (P.inv > 0 || P.dashInv > 0 || P.dead || gm.god || DEMO) return;
+  if (P.inv > 0 || P.dashInv > 0 || P.voidT > 0 || P.dead || gm.god || DEMO) return;
   if (storm && phase === 'storm') storm.hits++;
   if (Math.random() < P.s.dodge) { P.inv = .5; floatText(P.x, P.y - 40, 'MISS', 16, '#bff6ff', .6); return; }
   if (P.blz) { if (P.blz > .05) floatText(P.x, P.y - 50, '炽燃熄灭', 13, '#ffb080', .8); P.blz = 0; P.blzMax = false; }   // 炽燃：被击中清零
@@ -5605,7 +5620,7 @@ function updateEnemies(dt) {
         }
       }
     }
-    if (!player.dead && !e.phased && (e.x - player.x) ** 2 + (e.y - player.y - HIT_OY) ** 2 < (e.r + HIT_R) ** 2) { hurtPlayer(); damageEnemy(e, 20); }
+    if (!player.dead && !e.phased && !voidOn() && (e.x - player.x) ** 2 + (e.y - player.y - HIT_OY) ** 2 < (e.r + HIT_R) ** 2) { hurtPlayer(); damageEnemy(e, 20); }
   }
   enemies = enemies.filter(e => e.hp > 0 && (SURV ? e.raid || e.siege || e.treasure || (e.x - player.x) ** 2 + (e.y - player.y) ** 2 < 1000 * 1000 : e.y < H + 60 && e.x > -300 && e.x < W + 300));
 }
@@ -5656,7 +5671,7 @@ function odAdd(v, free) {   // free：道具 / 卡牌直接给的能量，不受
 }
 function castUlt() {
   const P = player;
-  if (ultCut || !P || P.dead || odGauge < 100 || !(state === 'play' || demoOn())) return false;
+  if (ultCut || !P || P.dead || odGauge < 100 || P.voidT > 0 || !(state === 'play' || demoOn())) return false;   // 虚空里不能放必杀
   odGauge = 0; ultCut = { t: 0, id: ULT_DEF[curSkin] ? curSkin : 'silver' }; P.inv = Math.max(P.inv, ULT_CUT + 1.6);
   noise(.6, .14, 1800); tone(160, .8, 'sawtooth', .05, 3); tone(520, .6, 'triangle', .05, 2, .2);
   return true;
@@ -6658,7 +6673,7 @@ function updateBullets(dt) {
     if (!b.st) { b.fly = (b.fly || 0) + Math.hypot(b.vx, b.vy) * dt; if (b.fly > EB_RANGE()) { b.dead = true; continue; } }
     const m = b.m || 20;
     if (b.x < -m || b.x > W + m || b.y < -m || b.y > H + m || (b.st && (b.life -= dt) < 0)) { b.dead = true; continue; }
-    if (P.dead) continue;
+    if (P.dead || P.voidT > 0) continue;   // 暗影在虚空里：敌弹穿过去
     const d2 = (b.x - P.x) ** 2 + (b.y - P.y - HIT_OY) ** 2;
     if (d2 < (b.r + HIT_R) ** 2) { b.dead = true; hurtPlayer(); }
     else if (b.st && !b.gz && storm && d2 < (b.r + HIT_R + 16) ** 2) { b.gz = 1; stormGraze(b); }
@@ -10522,7 +10537,7 @@ function drawWorld(demo) {
 
   drawWheels();
   drawBees();
-  if (!P.dead) for (const w of P.wing) {
+  if (!P.dead && !voidOn()) for (const w of P.wing) {
     const wt = P.wingType || 'gun', wc = WINGS[wt].c, pc = ctx.globalCompositeOperation;
     ctx.globalCompositeOperation = 'lighter'; drawGlow(w.x, w.y + 2, 30, wc, .35);
     if (wt === 'guard') {
@@ -10536,7 +10551,10 @@ function drawWorld(demo) {
     else WING_ART.draw(ctx, wt, w.x, w.y, .72, time, wc);
   }
   if (!player.dead && !(demo && tranFx) && !(player.inv > 0 && Math.floor(time * 20) % 2 === 0 && phase !== 'intro' && ramK() <= 0 && !spinFx()) && !ultFx.some(q => q.hideShip)) {   // 无敌时机体闪烁；撞锤冲锋期间不闪（要看得清自己在哪）；次元斩化刃时机体不画
+    const vd = voidOn();
+    if (vd) { const h = hitPt(), pu = .5 + .5 * Math.sin(time * 10); ctx.globalCompositeOperation = 'lighter'; drawGlow(h.x, h.y, 70, VOID_C, .3 + .15 * pu); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = .28 + .1 * pu; if (Math.random() < .5) addPart({ t: 'glow', x: h.x + rnd(-14, 14), y: h.y + rnd(-14, 14), vx: rnd(-20, 20), vy: rnd(-20, 20), life: .45, max: .45, size: rnd(10, 18), c: VOID_C }); }   // 暗影在虚空里：机体半透明
     ctx.save(); survShipXf(); drawPlayerShip(player.x, player.y, player.bank, 1 + .5 * ramK()); ctx.restore();   // 撞锤冲锋时机体放大到 1.5 倍
+    ctx.globalAlpha = 1;
     if (P.s.shield > 0) {
       ctx.globalCompositeOperation = 'lighter';
       ctx.strokeStyle = `rgba(120,220,255,${.5 + .2 * Math.sin(time * 6)})`; ctx.lineWidth = 2;
@@ -11053,8 +11071,8 @@ function drawHUD() {
     if (!touchUI) { ctx.font = `bold 9px ${FONT}`; ctx.fillStyle = full ? '#ffe9a0' : 'rgba(200,230,255,.5)'; ctx.fillText(SURV ? '空格' : 'E', bx, by + 11); }
     if (pk) pressLit(pk, () => btnFace(bx - 33, by - 33, 66, 66, '', { tint: full ? 'gold' : 'blue' })); pressEnd(pk);
     if (SURV && player) {   // 冲刺格（按钮上方）+ 按住蓄力圈
-      const n = player.dashN ?? DASH_N, cd = player.dashCd > 0 ? 1 - player.dashCd / DASH_CD : 0;
-      for (let i = 0; i < DASH_N; i++) { const x = bx - 13 + i * 15, y = by - 43; ctx.fillStyle = 'rgba(0,0,0,.55)'; roundRect(x, y, 11, 5, 2.5); ctx.fill(); const f = i < n ? 1 : i === n ? cd : 0; if (f > 0) { ctx.fillStyle = i < n ? '#9ff0ff' : 'rgba(159,240,255,.45)'; roundRect(x, y, 11 * f, 5, 2.5); ctx.fill(); } }
+      const N = dashMax(), n = player.dashN ?? N, cd = player.dashCd > 0 ? 1 - player.dashCd / dashCdT() : 0;
+      for (let i = 0; i < N; i++) { const x = bx - (N * 15 - 4) / 2 + i * 15, y = by - 43; ctx.fillStyle = 'rgba(0,0,0,.55)'; roundRect(x, y, 11, 5, 2.5); ctx.fill(); const f = i < n ? 1 : i === n ? cd : 0; if (f > 0) { ctx.fillStyle = i < n ? '#9ff0ff' : 'rgba(159,240,255,.45)'; roundRect(x, y, 11 * f, 5, 2.5); ctx.fill(); } }
       const h = ultHold; if (h && !h.fired && full) { const q = clamp((nowS() - h.t0) / ULT_HOLD, 0, 1); ctx.lineWidth = 4; ctx.strokeStyle = '#fff3c8'; ctx.beginPath(); ctx.arc(bx, by, 36, -Math.PI / 2, -Math.PI / 2 + TAU * q); ctx.stroke(); }
     }
     ctx.textBaseline = 'alphabetic';
