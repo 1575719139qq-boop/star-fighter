@@ -9110,7 +9110,7 @@ function drawBug(e) {
     for (const s of [-1, 1]) { ctx.save(); ctx.translate(s * d.claws[0], d.claws[1]); ctx.scale(s, 1); ctx.rotate(-open); ctx.drawImage(BUG_ART.claw, cb.x0, cb.y0, cb.x1 - cb.x0, cb.y1 - cb.y0); charPatch(BUG_ART.claw, cb.x0, cb.y0, cb.x1 - cb.x0, cb.y1 - cb.y0, e.spots, s, s * d.claws[0], d.claws[1]); ctx.restore(); }
   }
   ctx.save(); ctx.scale(breathe, 1 / breathe);
-  ctx.drawImage(d.spr, b.x0, b.y0, bw, bh);
+  ctx.drawImage(e.champ || e.elite ? palSpr(d, rankPal(e)).spr : d.spr, b.x0, b.y0, bw, bh);   // 精英 / 冠军专属涂装
   drawChar(e, d.spr, b, bw, bh);
   ctx.restore();
   ctx.globalCompositeOperation = 'lighter';
@@ -9710,10 +9710,17 @@ function burnBoss(b, dt) {
 })();
 // 阵营涂装：把同一机型换色，用于不同关卡（保留明暗细节）
 const PALS = {
-  rust: { name: '锈蚀海盗', tint: [112, 92, 62], acc: [216, 150, 30], eye: '255,170,40', flame: '255,140,30', flame2: '255,210,110' },
+  rust: { name: '锈蚀海盗', tint: [100, 72, 52], acc: [210, 105, 40], eye: '255,170,40', flame: '255,140,30', flame2: '255,210,110' },
   navy: { name: '残余舰队', tint: [66, 82, 104], acc: [40, 130, 200], eye: '90,200,255', flame: '50,130,255', flame2: '150,210,255' },
   void: { name: '虚空腐化', tint: [58, 46, 86], acc: [140, 60, 215], eye: '205,110,255', flame: '150,60,255', flame2: '220,160,255' },
 };
+// 精英 / 冠军专属涂装（2026-12-19，用户：精英该更有辨识度）：精英紫黑 + 亮紫灯，冠军整架金色；优先于每分钟轮换的阵营色
+const RANK_PALS = {
+  elite: { name: '精英', tint: [135, 92, 175], acc: [255, 120, 240], eye: '255,150,255', flame: '200,90,255', flame2: '240,190,255' },
+  champ: { name: '冠军', tint: [245, 210, 115], acc: [255, 245, 170], eye: '255,240,150', flame: '255,190,60', flame2: '255,240,170' },
+};
+const palOf = k => PALS[k] || RANK_PALS[k];
+const rankPal = e => e.champ ? 'champ' : e.elite ? 'elite' : e.pal;
 function palMap(p) {
   return hex => {
     const [r, g, b] = ART.hexRgb(hex), lum = (r * .299 + g * .587 + b * .114) / 255, red = r > g * 1.7 && r > 60;
@@ -9725,8 +9732,8 @@ function palSpr(d, pal) {
   if (!pal || d.spin) return d;
   const c = d.pals || (d.pals = {});
   if (c[pal]) return c[pal];
-  if (d.img) return c[pal] = { spr: palImg(d.spr, PALS[pal]), white: d.white };
-  ART.map = palMap(PALS[pal]);
+  if (d.img) return c[pal] = { spr: palImg(d.spr, palOf(pal)), white: d.white };
+  ART.map = palMap(palOf(pal));
   const spr = ART.bake(d.b, 5, d.draw);
   ART.map = null;
   return c[pal] = { spr, white: ART.silhouette(spr) };
@@ -9813,7 +9820,7 @@ function bursterBlast(e) {
 }
 function drawEnemy(e) {
   if (BUG_ART.defs[e.type]) return drawBug(e);
-  const d = ENEMY_ART[e.type], v = palSpr(d, e.pal), P = e.pal ? PALS[e.pal] : null, b = d.b, bw = b.x1 - b.x0, bh = b.y1 - b.y0;
+  const d = ENEMY_ART[e.type], pk = rankPal(e), v = palSpr(d, pk), P = pk ? palOf(pk) : null, b = d.b, bw = b.x1 - b.x0, bh = b.y1 - b.y0;
   // 幽灵机相位中：只剩一点扭曲的微光
   if (e.phased) { ctx.globalCompositeOperation = 'lighter'; drawGlow(e.x + rnd(-2, 2), e.y + rnd(-2, 2), 26, '190,110,255', .22); ctx.globalCompositeOperation = 'source-over'; return; }
   // 狙击机瞄准线：蓄力越久越亮
